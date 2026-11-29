@@ -2,7 +2,7 @@
 One-off migration: load the existing file-based store into the database.
 
     py pipeline/migrate_to_db.py            # -> SQLite (data/fk.db) for local dev
-    DATABASE_URL=postgres://... py pipeline/migrate_to_db.py   # -> Neon/Postgres
+    py pipeline/migrate_to_db.py   # with DATABASE_URL set (in .env) -> Supabase Postgres
 
 Idempotent: sales upsert by line_uid, counter/ledger upsert by key, so running
 it again (or after more local sales) tops the DB up without duplicating.
@@ -17,6 +17,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import envfile  # noqa: E402
+envfile.load()
 import db  # noqa: E402
 from common import SALES_LINES  # noqa: E402
 

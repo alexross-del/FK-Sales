@@ -1,0 +1,4 @@
+# Everything for running the full pipeline on a PC:  py -m pip install -r requirements-local.txt
+-r requirements.txt
+pandas>=2.0            # Daraz export parsing (to be replaced by openpyxl, then dropped)
+xlrd>=2.0              # legacy .xls (Daraz Business Advisor)

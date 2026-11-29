@@ -1,0 +1,9 @@
+data/
+output/
+tests/
+docs/
+*.cmd
+*.xlsx
+*.xls
+.env
+.env.*
