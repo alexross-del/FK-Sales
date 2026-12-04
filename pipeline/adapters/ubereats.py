@@ -69,7 +69,8 @@ def _parse_item_level(reader):
     """Uber item-level payout report. Rows are grouped by 'Workflow ID': one
     order-summary row (blank Item Name) carries the order's Marketplace Fee /
     payout / status, plus one row per item. The order fee is ex-tax and is
-    allocated across the order's items in proportion to each item's sales."""
+    allocated across the order's items in proportion to each item's sales.
+    Uber renamed "(excl. tax)" columns to "(excl. VAT)" in late 2026; both work."""
     from collections import defaultdict
     lines, unmapped = [], []
     ingested = now_iso()
@@ -94,8 +95,8 @@ def _parse_item_level(reader):
         order_date = iso_date(_col(s, "Order Date") or
                               (_col(g["items"][0], "Order Date") if g["items"] else ""))
         store = "Uber Eats"   # platform is the "outlet" for online channels
-        fee_total = abs(num(_col(s, "Marketplace Fee (excl. tax)")))  # ex-tax order fee
-        grosses = [num(_col(it, "Sales (excl. tax)")) for it in g["items"]]
+        fee_total = abs(num(_col(s, "Marketplace Fee (excl. tax)", "Marketplace Fee (excl. VAT)")))  # ex-tax order fee
+        grosses = [num(_col(it, "Sales (excl. tax)", "Sales (excl. VAT)")) for it in g["items"]]
         tot = sum(grosses) or 1.0
         for it, ig in zip(g["items"], grosses):
             item = (_col(it, "Item Name") or "").strip()
@@ -105,14 +106,14 @@ def _parse_item_level(reader):
             else:
                 sku, product = "", item
                 unmapped.append(item)
-            discount = abs(num(_col(it, "Offers on items (excl. tax)")))
+            discount = abs(num(_col(it, "Offers on items (excl. tax)", "Offers on items (excl. VAT)")))
             fee = round(fee_total * (ig / tot), 2)   # allocate order fee by sales share
             lines.append(SalesLine(
                 channel=CHANNEL, order_id=order_id, order_date=order_date, location=store,
                 sku=sku, product_name=product,
                 quantity=num(_col(it, "Final Quantity", "Requested Quantity")) or 1.0,
                 currency=str(_col(it, "Currency Code") or CURRENCY).strip(),
-                gross_amount=round(ig, 2), tax=round(num(_col(it, "Tax on Sales")), 2),
+                gross_amount=round(ig, 2), tax=round(num(_col(it, "Tax on Sales", "VAT on Sales")), 2),
                 discount=round(discount, 2), fees=fee,
                 net_amount=round(ig - discount - fee, 2),
                 order_status=status or "Completed", payment_method="",

@@ -146,6 +146,27 @@ class DarazExportTest(unittest.TestCase):
         self.assertEqual(len(skipped), 1)
 
 
+class UberVatColumnsTest(unittest.TestCase):
+    """Uber renamed '(excl. tax)' to '(excl. VAT)' in late 2026."""
+    def setUp(self):
+        _reset()
+
+    def test_new_column_names_give_real_totals(self):
+        import ubereats
+        p = os.path.join(tempfile.mkdtemp(), "u.csv")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("Store Name,Order ID,Workflow ID,Order Date,Item Name,Final Quantity,"
+                     "Order Status,Currency Code,Sales (excl. VAT),VAT on Sales,"
+                     "Offers on items (excl. VAT),Marketplace Fee (excl. tax)\n"
+                     "Forestkind,#6C466,w1,10/10/26,,,Completed,LKR,2449,440.82,0,-489.69\n"
+                     ",,w1,10/10/26,Moss Fresh Body Wash 150mL,1,Completed,LKR,2449,440.82,,\n")
+        lines, _ = ubereats.parse(p)
+        self.assertEqual(len(lines), 1)
+        l = lines[0]
+        self.assertEqual((l.order_id, l.order_date, l.gross_amount, l.fees, l.net_amount),
+                         ("6C466", "2026-10-10", 2449.0, 489.69, 1959.31))
+
+
 class InvoiceTest(unittest.TestCase):
     def setUp(self):
         _reset()
