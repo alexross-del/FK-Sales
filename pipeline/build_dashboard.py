@@ -3,6 +3,9 @@ Build a self-contained HTML dashboard from the canonical store.
 
     py pipeline/build_dashboard.py            # all data
     py pipeline/build_dashboard.py 2026-07    # a single period
+    py pipeline/build_dashboard.py --db       # from the database (Supabase via
+                                              # DATABASE_URL in .env), incl. POS
+                                              # sales -> output/dashboard_db.html
 
 Writes output/dashboard.html -- a single file, no external assets, opens in any
 browser. Regenerate it whenever the canonical store changes.
@@ -26,22 +29,27 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ada
 from woocommerce import normalize_payment  # noqa: E402  (one source of truth for buckets)
 
 # every channel the platform is designed to consolidate (drives the source strip)
-ALL_CHANNELS = ["odel", "ubereats", "woocommerce", "daraz"]
+ALL_CHANNELS = ["odel", "ubereats", "woocommerce", "daraz", "retail"]
 # Standardised columns for the "Download data" button (business fields only).
 EXPORT_COLS = ["channel", "order_id", "order_date", "location", "sku",
                "product_name", "quantity", "currency", "gross_amount", "tax",
                "discount", "fees", "net_amount", "order_status", "payment_method"]
 CHANNEL_LABEL = {"odel": "Odel (retail)", "ubereats": "Uber Eats",
-                 "woocommerce": "WooCommerce", "daraz": "Daraz"}
+                 "woocommerce": "WooCommerce", "daraz": "Daraz",
+                 "retail": "FK store (POS)"}
 
 
-def aggregate(period):
+def aggregate(period, source_rows=None):
+    """source_rows: canonical rows from the database (--db); default is the CSV."""
     rows = []
-    with open(SALES_LINES, newline="", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            if period and not r["order_date"].startswith(period):
-                continue
-            rows.append(r)
+    if source_rows is None:
+        with open(SALES_LINES, newline="", encoding="utf-8-sig") as fh:
+            source_rows = list(csv.DictReader(fh))
+    for r in source_rows:
+        r = {k: ("" if v is None else v) for k, v in r.items()}
+        if period and not str(r["order_date"]).startswith(period):
+            continue
+        rows.append(r)
 
     bundles = load_bundles()
     # name lookup for component SKUs that may never appear as their own row
@@ -415,7 +423,7 @@ const CH_LABEL = __CHLABEL__;
 const ALL_CH = __ALLCH__;
 const LKR = n => (n<0?'-':'')+'LKR '+Math.abs(n).toLocaleString('en-US',{maximumFractionDigits:0});
 // One colour per platform, used everywhere the platform appears (chart + source chips)
-const CHANNEL_COLORS = {odel:'#009E73', daraz:'#E69F00', woocommerce:'#8B5FBF', ubereats:'#2E86C1'};
+const CHANNEL_COLORS = {odel:'#009E73', daraz:'#E69F00', woocommerce:'#8B5FBF', ubereats:'#2E86C1', retail:'#1B3F92'};
 const FALLBACK_COLORS = ['#56B4E9','#D55E00','#F0E442','#000000','#999999'];
 function chColor(c){
   return CHANNEL_COLORS[c] ||
@@ -917,14 +925,25 @@ tb.addEventListener('click',()=>{const h=tw.style.display==='none';
 
 
 def main():
-    period = sys.argv[1] if len(sys.argv) > 1 else None
-    if not os.path.exists(SALES_LINES):
-        print("No canonical store yet — run pipeline/run.py first."); return
-    data = aggregate(period)
+    args = sys.argv[1:]
+    use_db = "--db" in args
+    args = [a for a in args if a != "--db"]
+    period = args[0] if args else None
+    if use_db:
+        import envfile
+        envfile.load()
+        import db   # after .env is loaded: db reads DATABASE_URL on import
+        print("Reading from " + ("Supabase/Postgres" if db.IS_PG else "local SQLite") + " ...")
+        data = aggregate(period, db.fetch_sales())
+    else:
+        if not os.path.exists(SALES_LINES):
+            print("No canonical store yet — run pipeline/run.py first."); return
+        data = aggregate(period)
     html = (HTML.replace("__DATA__", json.dumps(data))
                 .replace("__CHLABEL__", json.dumps(CHANNEL_LABEL))
                 .replace("__ALLCH__", json.dumps(ALL_CHANNELS)))
-    out = os.path.join(OUTPUT, "dashboard.html")
+    out = os.path.join(OUTPUT, "dashboard_db.html" if use_db else "dashboard.html")
+    os.makedirs(OUTPUT, exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(html)
     print(f"Wrote {out}  (net LKR {data['totals']['net']:,.2f}, "
