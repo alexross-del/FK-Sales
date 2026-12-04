@@ -158,17 +158,12 @@ def aggregate(period, source_rows=None):
     )
 
 
-HTML = r"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ForestKind — Consolidated Sales</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
+# ForestKind brand head (fonts) and CSS tokens: shared by the dashboard and the
+# hosted portal pages (pipeline/portal.py), so every page looks the same.
+BRAND_HEAD = """<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">
-<style>
-/* ForestKind brand: warm cream ground, forest-green + aubergine accents,
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap" rel="stylesheet">"""
+BRAND_TOKENS = r"""/* ForestKind brand: warm cream ground, forest-green + aubergine accents,
    Bricolage Grotesque display + DM Sans body (from forestkindbody.com). */
 :root{
   --bg:#F4EFE7; --surface:#FCFAF4; --surface-2:#F0E8DA;
@@ -197,7 +192,18 @@ HTML = r"""<!doctype html>
   --accent:#84BE6C; --accent-2:#6BA353; --accent-soft:#24301C;
   --brand2:#C7A6E0; --warn:#D69A63; --grid:#2A2135;
   --shadow:0 1px 2px rgba(0,0,0,.35),0 8px 24px rgba(0,0,0,.4);
-}
+}"""
+
+
+HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ForestKind — Consolidated Sales</title>
+__BRANDHEAD__
+<style>
+__BRANDTOKENS__
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);
   font-family:"DM Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
@@ -423,7 +429,7 @@ const CH_LABEL = __CHLABEL__;
 const ALL_CH = __ALLCH__;
 const LKR = n => (n<0?'-':'')+'LKR '+Math.abs(n).toLocaleString('en-US',{maximumFractionDigits:0});
 // One colour per platform, used everywhere the platform appears (chart + source chips)
-const CHANNEL_COLORS = {odel:'#009E73', daraz:'#E69F00', woocommerce:'#8B5FBF', ubereats:'#2E86C1', retail:'#1B3F92'};
+const CHANNEL_COLORS = {odel:'#009E73', daraz:'#E69F00', woocommerce:'#8B5FBF', ubereats:'#2E86C1', retail:'#CC79A7'};
 const FALLBACK_COLORS = ['#56B4E9','#D55E00','#F0E442','#000000','#999999'];
 function chColor(c){
   return CHANNEL_COLORS[c] ||
@@ -927,7 +933,9 @@ tb.addEventListener('click',()=>{const h=tw.style.display==='none';
 def render_html(data, extra_body: str = "") -> str:
     """The self-contained dashboard page for aggregated data. extra_body is
     injected just before </body> (the hosted portal adds its nav bar)."""
-    html = (HTML.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
+    html = (HTML.replace("__BRANDHEAD__", BRAND_HEAD)
+                .replace("__BRANDTOKENS__", BRAND_TOKENS)
+                .replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
                 .replace("__CHLABEL__", json.dumps(CHANNEL_LABEL))
                 .replace("__ALLCH__", json.dumps(ALL_CHANNELS)))
     if extra_body:

@@ -297,6 +297,8 @@ class PortalTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("Online", page) if pos.terminal_status()[0]["trading_now"] else None
         self.assertIn("900", page); self.assertIn("Disk free: 9", page)
+        self.assertIn("http-equiv='refresh' content='300'", page)
+        self.assertIn("Bricolage", page)
         st, _h, js = self.req("/api/pos/status", cookie=cookie)
         self.assertEqual(st, 200)
         st, h, _ = self.req("/logout", {}, cookie=cookie, form=True)

@@ -31,6 +31,7 @@ COOKIE = "fk_session"
 SESSION_SECONDS = 12 * 3600
 MIN_PASSWORD = 12
 FAIL_DELAY_S = 1.0
+REFRESH_SECONDS = 300          # Tills page auto-refresh
 
 
 def _password() -> str:
@@ -111,67 +112,101 @@ def safe_next(path: str) -> str:
 # Pages
 # ---------------------------------------------------------------------------
 _STYLE = """
-<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;600;700&display=swap" rel="stylesheet">
-<style>
-:root{--ink:#1d1d1b;--muted:#5f6368;--line:#dfe3ea;--bg:#f5f6fa;--card:#fff;
-  --blue:#1B3F92;--blue2:#4B68AB;--green:#45AC3B;--yellow:#F8D500;--red:#c0392b}
-@media (prefers-color-scheme:dark){:root{--ink:#eceff4;--muted:#a3aab8;--line:#2e3440;
-  --bg:#151922;--card:#1d222d;--blue:#7d9be0;--blue2:#9fb4e8}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:Montserrat,system-ui,sans-serif}
-.box{max-width:420px;margin:12vh auto;padding:32px;background:var(--card);border:1px solid var(--line);
-  border-radius:14px}
-.wide{max-width:1100px;margin:32px auto;padding:0 16px}
-h1{font-size:22px;margin:0 0 6px;color:var(--blue)}
-p{color:var(--muted);font-size:14px;line-height:1.5}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:"DM Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased}
+h1,h2{font-family:"Bricolage Grotesque","Segoe UI",system-ui,sans-serif;font-weight:700;
+  letter-spacing:-.02em;margin:0}
+h1{font-size:34px}
+h2{font-size:19px;margin:0 0 4px}
+.wrap{max-width:1120px;margin:0 auto;padding:40px 24px 72px}
+.brandlogo{font-family:"Bricolage Grotesque","Segoe UI",system-ui,sans-serif;font-weight:800;
+  font-size:30px;letter-spacing:-.03em;line-height:1;color:var(--ink);margin:0 0 14px;
+  display:inline-block;text-decoration:none}
+.brandlogo .pd{color:var(--accent)}
+.eyebrow{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--brand2);
+  font-weight:700;margin:0 0 8px}
+.lead,.hint{color:var(--muted)}
+.lead{margin:6px 0 0}
+.hint{font-size:12.5px;margin:2px 0 14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;
+  padding:20px 20px 18px;box-shadow:var(--shadow);margin-top:18px;min-width:0}
+.box{max-width:420px;margin:12vh auto;padding:30px;background:var(--surface);
+  border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow)}
+.box .brandlogo{margin-bottom:6px}
 label{display:block;font-size:13px;font-weight:600;margin:18px 0 6px}
-input{width:100%;padding:11px 12px;font:inherit;border:1px solid var(--line);border-radius:8px;
+input{width:100%;padding:11px 12px;font:inherit;border:1px solid var(--line);border-radius:10px;
   background:var(--bg);color:var(--ink)}
-button{margin-top:18px;width:100%;padding:11px;font:inherit;font-weight:600;color:#fff;
-  background:var(--blue);border:0;border-radius:8px;cursor:pointer}
-.err{color:var(--red);font-size:13px;margin-top:12px}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);
-  border-radius:10px;overflow:hidden;font-size:14px}
-th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
-.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600}
-.ok{background:#e3f4e1;color:#2a7a22}.off{background:#fbe3e0;color:var(--red)}
-.idle{background:#eef0f4;color:var(--muted)}
-a{color:var(--blue)}
+input:focus{outline:2px solid var(--accent);outline-offset:1px}
+.btn{display:inline-block;padding:8px 14px;border-radius:10px;font:600 13px "DM Sans",system-ui,
+  sans-serif;cursor:pointer;text-decoration:none;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.box .btn{width:100%;margin-top:18px;padding:11px;font-size:15px}
+.err{color:#b3261e;font-size:13px;margin-top:12px}
 .scroll{overflow-x:auto}
-</style>"""
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:10px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+th{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700}
+.ok{background:var(--accent-soft);color:var(--accent-2)}
+.off{background:#F6DEDA;color:#9C2B1F}
+.idle{background:var(--surface-2);color:var(--muted)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .off{background:#3A1F22;color:#F2A69C}}
+:root[data-theme="dark"] .off{background:#3A1F22;color:#F2A69C}
+.topnav{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.topnav .actions{display:flex;gap:8px;align-items:center}
+.topnav form{margin:0}
+a{color:var(--accent)}
+"""
+
+# Apply the theme the dashboard's Light/Dark toggle saved (same storage key).
+_THEME_JS = ("<script>try{var t=localStorage.getItem('fk-theme');"
+             "if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}"
+             "catch(e){}</script>")
 
 
-def _page(title: str, body: str) -> str:
+def _page(title: str, body: str, refresh_s: int = 0) -> str:
+    import build_dashboard   # single source of the ForestKind fonts + colour tokens
+    meta = f"<meta http-equiv='refresh' content='{int(refresh_s)}'>" if refresh_s else ""
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>{html.escape(title)}</title>{_STYLE}</head><body>{body}</body></html>")
+            f"<meta name='viewport' content='width=device-width,initial-scale=1'>{meta}"
+            f"<title>{html.escape(title)}</title>{_THEME_JS}{build_dashboard.BRAND_HEAD}"
+            f"<style>{build_dashboard.BRAND_TOKENS}{_STYLE}</style></head>"
+            f"<body>{body}</body></html>")
 
 
 def login_page(error: str = "", next_path: str = "/") -> str:
     if not configured():
         items = "".join(f"<li>{html.escape(p)}</li>" for p in config_problems())
-        return _page("FK Sales Portal", "<div class='box'><h1>FK Sales Portal</h1>"
+        return _page("FK Sales Portal", "<div class='box'><div class='brandlogo'>forestkind"
+                     "<span class='pd'>.</span></div><p class='eyebrow'>Sales portal</p>"
                      f"<p>The portal is locked:</p><ul style='color:var(--muted);"
                      f"font-size:14px'>{items}</ul><p>Fix this in Vercel's environment "
                      "variables (Production), then create a new deployment. Variables "
                      "only apply to deployments built after they were saved.</p></div>")
     err = f"<div class='err'>{html.escape(error)}</div>" if error else ""
     return _page("Sign in", f"""<div class='box'>
-<h1>FK Sales Portal</h1><p>ForestKind consolidated sales.</p>
+<div class='brandlogo'>forestkind<span class='pd'>.</span></div>
+<p class='eyebrow'>Sales portal</p>
 <form method='post' action='/login'>
 <input type='hidden' name='next' value='{html.escape(safe_next(next_path))}'>
 <label for='pw'>Password</label>
 <input id='pw' name='password' type='password' autocomplete='current-password' required autofocus>
-<button type='submit'>Sign in</button>{err}
+<button class='btn primary' type='submit'>Sign in</button>{err}
 </form></div>""")
 
 
 NAV = """<div id="fk-nav" style="position:fixed;top:12px;right:16px;z-index:1000;display:flex;gap:8px;
- font:600 12px Montserrat,system-ui,sans-serif">
-<a href="/tills" style="padding:7px 12px;border-radius:8px;background:#1B3F92;color:#fff;text-decoration:none">Tills</a>
+ font:600 12px 'DM Sans',system-ui,sans-serif">
+<a href="/tills" style="padding:7px 12px;border-radius:10px;background:var(--accent);color:#fff;
+ text-decoration:none;box-shadow:var(--shadow)">Tills</a>
 <form method="post" action="/logout" style="margin:0"><button type="submit"
- style="padding:7px 12px;border-radius:8px;border:1px solid #c9cfdb;background:#fff;color:#1B3F92;font:inherit;cursor:pointer">Sign out</button></form>
+ style="padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
+ color:var(--ink);font:inherit;cursor:pointer;box-shadow:var(--shadow)">Sign out</button></form>
 </div>"""
 
 
@@ -219,7 +254,7 @@ def tills_page() -> str:
                                                            ("business_date", "state"))))
         rows.append(
             f"<tr><td><b>{html.escape(t['store_id'])}</b><br>"
-            f"<span style='color:var(--muted)'>{html.escape(t['store_name'])}</span></td>"
+            f"<span class='hint'>{html.escape(t['store_name'])}</span></td>"
             f"<td>{html.escape(t['terminal_id'])}</td><td>{state}</td>"
             f"<td>{_ago(t['last_health_at'], now)}</td>"
             f"<td>{_ago(t['last_sales_push_at'], now)}</td>"
@@ -229,23 +264,37 @@ def tills_page() -> str:
         f"<tr><td>{html.escape(s['business_date'])}</td><td>{html.escape(s['terminal_id'])}</td>"
         f"<td>{html.escape(s['sale_id'])}</td><td>{html.escape(s['status'])}"
         f"{' (voided)' if s['voided'] else ''}</td>"
-        f"<td style='text-align:right'>{s['total']:,.2f}</td>"
-        f"<td>{len(s['warnings'])}</td><td>{_ago(s['received_at'], now)}</td></tr>"
+        f"<td class='r'>{s['total']:,.2f}</td>"
+        f"<td class='r'>{len(s['warnings'])}</td><td>{_ago(s['received_at'], now)}</td></tr>"
         for s in sales)
-    body = f"""<div class='wide'>
-<p><a href='/'>&larr; Dashboard</a></p>
+    local = now.astimezone(pos._tz(pos.DEFAULT_TZ)).strftime("%Y-%m-%d %H:%M")
+    mins = REFRESH_SECONDS // 60
+    body = f"""<div class='wrap'>
+<div class='topnav'>
+  <div><a class='brandlogo' href='/'>forestkind<span class='pd'>.</span></a>
+    <p class='eyebrow'>Till status</p></div>
+  <div class='actions'><a class='btn' href='/'>Dashboard</a>
+    <form method='post' action='/logout'><button class='btn' type='submit'>Sign out</button></form></div>
+</div>
 <h1>Tills</h1>
-<p>A till is flagged offline when it is inside trading hours and no heartbeat has arrived for
-{pos.OFFLINE_AFTER_MIN} minutes.</p>
-<div class='scroll'><table><tr><th>Store</th><th>Till</th><th>Status</th><th>Last heartbeat</th>
-<th>Last sales push</th><th>Health</th></tr>
-{''.join(rows) or "<tr><td colspan='6'>No tills registered yet.</td></tr>"}</table></div>
-<h1 style='margin-top:32px'>Latest POS transactions</h1>
-<div class='scroll'><table><tr><th>Business date</th><th>Till</th><th>Sale</th><th>Status</th>
-<th style='text-align:right'>Total (LKR)</th><th>Warnings</th><th>Received</th></tr>
-{srows or "<tr><td colspan='7'>None yet.</td></tr>"}</table></div>
+<p class='lead'>Updated {local} (Colombo). This page refreshes every {mins} minutes.</p>
+<div class='card'>
+  <h2>Status</h2>
+  <p class='hint'>A till is flagged offline when it is inside trading hours and no heartbeat
+  has arrived for {pos.OFFLINE_AFTER_MIN} minutes.</p>
+  <div class='scroll'><table><tr><th>Store</th><th>Till</th><th>Status</th><th>Last heartbeat</th>
+  <th>Last sales push</th><th>Health</th></tr>
+  {''.join(rows) or "<tr><td colspan='6'>No tills registered yet.</td></tr>"}</table></div>
+</div>
+<div class='card'>
+  <h2>Latest POS transactions</h2>
+  <p class='hint'>The 50 most recently received, newest first.</p>
+  <div class='scroll'><table><tr><th>Business date</th><th>Till</th><th>Sale</th><th>Status</th>
+  <th class='r'>Total (LKR)</th><th class='r'>Warnings</th><th>Received</th></tr>
+  {srows or "<tr><td colspan='7'>None yet.</td></tr>"}</table></div>
+</div>
 </div>"""
-    return _page("Tills", body)
+    return _page("Tills", body, refresh_s=REFRESH_SECONDS)
 
 
 def _recent_pos_sales(limit: int = 50) -> list:
