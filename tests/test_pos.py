@@ -195,10 +195,9 @@ class PosTest(unittest.TestCase):
 
     def test_http_roundtrip(self):
         import pos_devserver
-        from http.server import ThreadingHTTPServer
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), pos_devserver.Router)
+        srv = pos_devserver.serve(0)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{srv.server_address[1]}/api/pos"
+        base = f"http://127.0.0.1:{srv.server_port}/api/pos"
 
         def call(path, data=None, auth=self.auth):
             req = urllib.request.Request(base + path, method="POST" if data else "GET",
@@ -219,6 +218,8 @@ class PosTest(unittest.TestCase):
             st, r = call("/status", auth="Bearer admintoken123")
             self.assertEqual(st, 200)
             self.assertEqual(call("/status")[0], 401)
+            self.assertEqual(call("/nope")[0], 404)
+            self.assertEqual(call("/sales")[0], 405)
         finally:
             srv.shutdown(); srv.server_close()
 

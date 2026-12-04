@@ -1,7 +1,7 @@
 # POS API contract (till -> portal)
 
 Version 1, 2026-11-29. Implemented in `pipeline/pos.py` and `pipeline/pos_http.py`,
-with Vercel entry points under `api/pos/`. Tests are in `tests/test_pos.py`.
+served on Vercel through `app.py` at the repo root (one WSGI app). Tests are in `tests/test_pos.py`.
 If this file and the code disagree, the code wins, and this file should be fixed.
 
 ## 1. Endpoints and authentication
@@ -193,7 +193,7 @@ HTTP 200 means the batch was processed. Each sale is accepted or rejected indivi
 
 - Up to 200 sales per request, and up to 500 items per sale.
 - The body can be up to 4 MB (Vercel's limit is 4.5 MB).
-- The function times out after 30 seconds, so set the till's HTTP timeout to 30 seconds.
+- Set the till's HTTP timeout to 30 seconds. Requests normally finish in well under a second.
   The functions run in Singapore (`sin1`), next to the database.
 - The health payload can be up to 16 KB.
 
