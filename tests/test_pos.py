@@ -312,6 +312,8 @@ class PortalTest(unittest.TestCase):
         os.environ["FK_PORTAL_PASSWORD"] = "short"
         st, _h, page = self.req("/login")
         self.assertIn("locked", page)
+        self.assertIn("shorter than 12 characters", page)
+        self.assertNotIn("short<", page)
         self.assertEqual(self.login("short")[0], 401)
 
     def test_open_redirect_blocked(self):

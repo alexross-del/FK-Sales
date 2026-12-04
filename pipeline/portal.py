@@ -42,8 +42,21 @@ def _key() -> bytes:
     return hashlib.sha256(("fk-portal-session|" + base).encode()).digest()
 
 
+def config_problems() -> list:
+    """What stops the portal unlocking (names and rules only, never values)."""
+    out = []
+    pw = _password()
+    if not pw:
+        out.append("FK_PORTAL_PASSWORD is not set for this deployment")
+    elif len(pw) < MIN_PASSWORD:
+        out.append(f"FK_PORTAL_PASSWORD is shorter than {MIN_PASSWORD} characters")
+    if not os.environ.get("FK_ADMIN_TOKEN"):
+        out.append("FK_ADMIN_TOKEN is not set for this deployment")
+    return out
+
+
 def configured() -> bool:
-    return len(_password()) >= MIN_PASSWORD and bool(os.environ.get("FK_ADMIN_TOKEN"))
+    return not config_problems()
 
 
 def make_cookie(now: float | None = None) -> str:
@@ -137,10 +150,12 @@ def _page(title: str, body: str) -> str:
 
 def login_page(error: str = "", next_path: str = "/") -> str:
     if not configured():
+        items = "".join(f"<li>{html.escape(p)}</li>" for p in config_problems())
         return _page("FK Sales Portal", "<div class='box'><h1>FK Sales Portal</h1>"
-                     "<p>The portal is locked: set FK_PORTAL_PASSWORD (at least "
-                     f"{MIN_PASSWORD} characters) and FK_ADMIN_TOKEN in Vercel, "
-                     "then redeploy.</p></div>")
+                     f"<p>The portal is locked:</p><ul style='color:var(--muted);"
+                     f"font-size:14px'>{items}</ul><p>Fix this in Vercel's environment "
+                     "variables (Production), then create a new deployment. Variables "
+                     "only apply to deployments built after they were saved.</p></div>")
     err = f"<div class='err'>{html.escape(error)}</div>" if error else ""
     return _page("Sign in", f"""<div class='box'>
 <h1>FK Sales Portal</h1><p>ForestKind consolidated sales.</p>
