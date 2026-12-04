@@ -50,9 +50,13 @@ ROUTES = {
 
 def handle(method: str, path: str, headers: dict, read_body) -> tuple:
     """Framework-free core: returns (status, json_obj)."""
-    route = ROUTES.get(path.rstrip("/") or "/")
+    path = path.split("?")[0].rstrip("/") or "/"
+    if path == "/" and method == "GET":
+        return 200, {"ok": True, "service": "fk-sales-portal",
+                     "endpoints": sorted(ROUTES)}
+    route = ROUTES.get(path)
     if route is None:
-        return 404, {"ok": False, "error": "not found"}
+        return 404, {"ok": False, "error": "not found", "path": path}
     fn = route.get(method)
     if fn is None:
         return 405, {"ok": False, "error": "method not allowed"}
@@ -93,8 +97,14 @@ class _Headers(dict):
 
 
 def app(environ, start_response):
+    path = environ.get("PATH_INFO") or "/"
+    if not path.startswith("/api/"):   # some hosts pass the rewritten path
+        for k in ("RAW_URI", "REQUEST_URI", "HTTP_X_FORWARDED_URI"):
+            if str(environ.get(k, "")).startswith("/api/"):
+                path = environ[k]
+                break
     status, obj = handle(environ.get("REQUEST_METHOD", "GET").upper(),
-                         environ.get("PATH_INFO", "/"), _Headers(environ),
+                         path, _Headers(environ),
                          lambda n: environ["wsgi.input"].read(n))
     data = json.dumps(obj, separators=(",", ":")).encode("utf-8")
     start_response(f"{status} {_REASONS.get(status, '')}".strip(),
