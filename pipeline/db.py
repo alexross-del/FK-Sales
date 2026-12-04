@@ -197,6 +197,35 @@ def init_schema():
         con.close()
 
 
+_SCHEMA_OK = False
+
+
+def ensure_schema():
+    """Create any missing tables (once per process). Cheap check first, so a
+    deployment that adds tables works before anyone runs a migration."""
+    global _SCHEMA_OK
+    if _SCHEMA_OK:
+        return
+    con = connect()
+    try:
+        cur = con.cursor()
+        missing = False
+        for t in TABLES:
+            if IS_PG:
+                cur.execute("SELECT to_regclass(%s)", [T(t)])
+            else:
+                cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [t])
+            row = cur.fetchone()
+            if not row or row[0] is None:
+                missing = True
+                break
+    finally:
+        con.close()
+    if missing:
+        init_schema()
+    _SCHEMA_OK = True
+
+
 def upsert_sql(table: str, cols: list, pk: str) -> str:
     """INSERT ... ON CONFLICT(pk) DO UPDATE for both drivers."""
     placeholders = ", ".join([PH] * len(cols))

@@ -25,6 +25,7 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+import db  # noqa: E402
 import pos  # noqa: E402
 import portal  # noqa: E402
 
@@ -115,6 +116,11 @@ def _portal(method, path, query, headers, read_body):
     """Browser pages. Returns (status, extra_headers, html_or_None)."""
     if path == "/favicon.ico":
         return 204, [], None
+    if path not in ("/login", "/logout") and portal.session_from(headers):
+        try:
+            db.ensure_schema()   # new tables appear without a manual migration
+        except Exception:
+            traceback.print_exc()
     if path == "/login":
         if method == "POST":
             n = min(int(headers.get("Content-Length") or 0), 10_000)
