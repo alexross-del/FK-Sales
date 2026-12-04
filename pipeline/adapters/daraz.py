@@ -31,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import (  # noqa: E402
     SalesLine, INCOMING, OUTPUT, UNMAPPED, num, iso_date, now_iso,
-    append_sales_lines, load_sku_map, extract_fk_sku,
+    append_sales_lines, load_sku_map, record_unmapped, extract_fk_sku,
 )
 
 CHANNEL = "daraz"
@@ -46,16 +46,47 @@ _UA = "FK-sales-pipeline/1.0"
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-def load_config():
-    if not os.path.exists(CONFIG):
+TOKEN_KEYS = ("access_token", "refresh_token", "access_expires_at")
+TOKENS_SETTING = "daraz_tokens"
+
+
+def _env_config():
+    """Hosted config: app credentials from env vars (DARAZ_APP_KEY,
+    DARAZ_APP_SECRET), tokens from the database settings table."""
+    key = os.environ.get("DARAZ_APP_KEY", "").strip()
+    secret = os.environ.get("DARAZ_APP_SECRET", "").strip()
+    if not (key and secret):
         return None
-    with open(CONFIG, encoding="utf-8") as fh:
-        return json.load(fh)
+    cfg = {"base_url": os.environ.get("DARAZ_BASE_URL", "https://api.daraz.lk/rest"),
+           "auth_base": "https://api.daraz.lk", "app_key": key, "app_secret": secret,
+           "redirect_uri": os.environ.get("DARAZ_REDIRECT_URI", "https://localhost"),
+           "tz_offset": "+05:30", "require_valid": True,
+           "days_back": int(os.environ.get("DARAZ_DAYS_BACK", "30") or 30)}
+    return cfg
+
+
+def load_config():
+    cfg = None
+    if os.path.exists(CONFIG):
+        with open(CONFIG, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    else:
+        cfg = _env_config()
+    from common import db_backend
+    if cfg is not None and db_backend():
+        import salesdb
+        cfg.update(salesdb.get_setting(TOKENS_SETTING, {}) or {})
+    return cfg
 
 
 def save_config(cfg):
-    with open(CONFIG, "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh, indent=2)
+    from common import db_backend
+    if db_backend():
+        import salesdb
+        salesdb.set_setting(TOKENS_SETTING, {k: cfg.get(k) for k in TOKEN_KEYS})
+    if os.path.exists(CONFIG) or not db_backend():
+        with open(CONFIG, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -189,17 +220,53 @@ def _resolve_sku(sku_map, raw_sku, name):
     return (raw_sku or name), name, name   # unmapped keyed by item name (readable/stable)
 
 
+def _cell(v):
+    """Spreadsheet cell -> text, the way pandas' dtype=str read it."""
+    if v is None:
+        return ""
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def _read_rows(path):
+    """Rows of an order-items export as {header: text} dicts (.csv or .xlsx),
+    using the stdlib csv module or openpyxl (no pandas)."""
+    if path.lower().endswith(".csv"):
+        import csv
+        with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
+            return [{(k or "").strip(): (v or "") for k, v in r.items()}
+                    for r in csv.DictReader(fh)]
+    import warnings
+    import openpyxl
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")   # "Workbook contains no default style"
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        ws = wb.worksheets[0]
+        ws.reset_dimensions()   # some exports carry a wrong/missing dimension tag
+        it = ws.iter_rows(values_only=True)
+        header = [_cell(h).strip() for h in next(it, [])]
+        rows = []
+        for vals in it:
+            if vals is None or all(v in (None, "") for v in vals):
+                continue
+            rows.append({h: _cell(v) for h, v in zip(header, vals) if h})
+        return rows
+    finally:
+        wb.close()
+
+
 def parse_export(path):
     """Parse a Daraz Seller Center order-items export (.xlsx/.csv). One row per
     unit. Reads only sales fields — no customer PII is imported."""
-    import pandas as pd
-    df = (pd.read_csv(path, dtype=str) if path.lower().endswith(".csv")
-          else pd.read_excel(path, dtype=str)).fillna("")
     sku_map = load_sku_map()
     lines, unmapped, skipped = [], [], []
     ingested = now_iso()
     src = os.path.basename(path)
-    for _, r in df.iterrows():
+    for r in _read_rows(path):
         status = str(r.get("status", "")).strip()
         oid = str(r.get("orderNumber", "")).strip()
         if _is_invalid(status):
@@ -227,7 +294,7 @@ def _order_id(o):
     return str(o.get("order_id") or o.get("order_number") or "").strip()
 
 
-def parse(cfg, orders, require_valid=True):
+def parse(cfg, orders, require_valid=True, pause=0.3):
     sku_map = load_sku_map()
     lines, unmapped, skipped = [], [], []
     ingested = now_iso()
@@ -235,7 +302,7 @@ def parse(cfg, orders, require_valid=True):
         oid = _order_id(o)
         odate = iso_date((o.get("created_at") or "")[:10])
         items = fetch_items(cfg, oid)
-        time.sleep(0.3)
+        time.sleep(pause)
         for it in items:
             status = (it.get("status") or "").strip()
             if require_valid and _is_invalid(status):
@@ -271,24 +338,7 @@ def parse(cfg, orders, require_valid=True):
 
 
 def _write_unmapped(items):
-    if not items:
-        return
-    import csv
-    os.makedirs(OUTPUT, exist_ok=True)
-    seen = set()
-    if os.path.exists(UNMAPPED):
-        with open(UNMAPPED, newline="", encoding="utf-8-sig") as fh:
-            for r in csv.DictReader(fh):
-                seen.add((r["channel"], r["channel_key"].lower()))
-    write_header = not os.path.exists(UNMAPPED)
-    with open(UNMAPPED, "a", newline="", encoding="utf-8-sig") as fh:
-        w = csv.writer(fh)
-        if write_header:
-            w.writerow(["channel", "channel_key", "suggested_master_sku"])
-        for it in sorted(set(items)):
-            if (CHANNEL, it.lower()) in seen:
-                continue
-            w.writerow([CHANNEL, it, ""])
+    record_unmapped(CHANNEL, items)
 
 
 def run():

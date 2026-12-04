@@ -31,7 +31,7 @@ from datetime import datetime, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from common import SALES_LINES, SKU_MAP, OUTPUT, num  # noqa: E402
+from common import SALES_LINES, OUTPUT, num, db_backend, load_sku_map  # noqa: E402
 
 CONFIG = os.path.join(HERE, "config", "invoicing.json")
 COUNTER = os.path.join(HERE, "config", "invoice_counter.json")
@@ -54,14 +54,69 @@ def load_config() -> dict:
         return json.load(fh)
 
 
+class CounterMissing(RuntimeError):
+    pass
+
+
 def load_counter() -> dict:
+    if db_backend():
+        import db
+        c = db.get_counter_row()
+        if c is None:
+            # never fall back to 1: numbers must carry on from the real sequence
+            raise CounterMissing("The invoice counter is not in the database yet. "
+                                 "Run: py pipeline/migrate_to_db.py")
+        return c
     with open(COUNTER, encoding="utf-8") as fh:
         return json.load(fh)
 
 
 def save_counter(c: dict) -> None:
+    if db_backend():
+        import db
+        db.set_counter(int(c["fkb_next"]), int(c["isi_next"]))
+        return
     with open(COUNTER, "w", encoding="utf-8") as fh:
         json.dump(c, fh, indent=2)
+
+
+def set_next_numbers(fkb_next, isi_next) -> dict:
+    """Change the next running numbers. Refuses any number that has already
+    been issued, so a mistake here can never create a duplicate invoice."""
+    try:
+        fkb_next, isi_next = int(fkb_next), int(isi_next)
+    except (TypeError, ValueError):
+        raise ValueError("numbers must be whole integers")
+    if fkb_next < 1 or isi_next < 1:
+        raise ValueError("numbers must be 1 or more")
+    issued = ledger_rows()
+
+    def top(field, prefix):
+        nums = [int(r[field][len(prefix):]) for r in issued
+                if (r.get(field) or "").startswith(prefix) and r[field][len(prefix):].isdigit()]
+        return max(nums) if nums else 0
+    last_fkb, last_isi = top("fkb", "FKB"), top("isi", "ISI")
+    if fkb_next <= last_fkb:
+        raise ValueError(f"FKB{fkb_next:05d} is already used (last issued FKB{last_fkb:05d})")
+    if isi_next <= last_isi:
+        raise ValueError(f"ISI{isi_next:05d} is already used (last issued ISI{last_isi:05d})")
+    save_counter({"fkb_next": fkb_next, "isi_next": isi_next})
+    return peek_numbers()
+
+
+def _odel_rows():
+    """Odel rows from the canonical store (database or CSV)."""
+    if db_backend():
+        import db
+        yield from sorted(db.fetch_sales(channel="odel"), key=lambda r: (
+            (r.get("order_date") or "")[:10], r.get("location") or "", r.get("sku") or ""))
+        return
+    if not os.path.exists(SALES_LINES):
+        return
+    with open(SALES_LINES, newline="", encoding="utf-8-sig") as fh:
+        for r in csv.DictReader(fh):
+            if r["channel"] == "odel":
+                yield r
 
 
 def fk_number(n: int) -> str:
@@ -151,13 +206,10 @@ def _odel_descriptions() -> dict:
     'FK-SUN-US50-13 100ml UNSEEN SUNSCREEN SPF 50'), so invoice lines read
     exactly as ODEL ordered them -- not the dashboard's canonical renames."""
     desc = {}
-    if not os.path.exists(SKU_MAP):
-        return desc
-    with open(SKU_MAP, newline="", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            if (r.get("channel", "").strip().lower() == "odel"
-                    and r.get("master_sku") and r.get("channel_key")):
-                desc.setdefault(r["master_sku"].strip(), r["channel_key"].strip())
+    for r in load_sku_map().values():
+        if ((r.get("channel") or "").strip().lower() == "odel"
+                and r.get("master_sku") and r.get("channel_key")):
+            desc.setdefault(r["master_sku"].strip(), r["channel_key"].strip())
     return desc
 
 
@@ -184,30 +236,26 @@ def aggregate_odel(period_from: str, period_to: str, outlet: str | None = None):
     cost for any SKU not yet in the price list.
     Returns (lines, outlets_seen). Each line: sku, description, qty, unit_price, total.
     """
-    if not os.path.exists(SALES_LINES):
-        return [], []
     prices = load_price_list()
     descs = _odel_descriptions()
     groups = OrderedDict()          # sku -> {qty, gross, name}
     outlets = set()
     o = (outlet or "").strip().lower()
-    with open(SALES_LINES, newline="", encoding="utf-8-sig") as fh:
-        for r in csv.DictReader(fh):
-            if r["channel"] != "odel":
-                continue
-            d = (r.get("order_date") or "")[:10]
-            if d < period_from or d > period_to:
-                continue
-            loc = (r.get("location") or "").strip()
-            if o and o not in loc.lower():
-                continue
-            outlets.add(loc)
-            sku = (r.get("sku") or "").strip()
-            key = sku or ("?" + (r.get("product_name") or ""))
-            g = groups.get(key) or groups.setdefault(
-                key, {"sku": sku, "qty": 0.0, "gross": 0.0, "name": r.get("product_name", "")})
-            g["qty"] += num(r.get("quantity"))
-            g["gross"] += num(r.get("gross_amount"))
+    rows = list(_odel_rows())
+    for r in rows:
+        d = (r.get("order_date") or "")[:10]
+        if d < period_from or d > period_to:
+            continue
+        loc = (r.get("location") or "").strip()
+        if o and o not in loc.lower():
+            continue
+        outlets.add(loc)
+        sku = (r.get("sku") or "").strip()
+        key = sku or ("?" + (r.get("product_name") or ""))
+        g = groups.get(key) or groups.setdefault(
+            key, {"sku": sku, "qty": 0.0, "gross": 0.0, "name": r.get("product_name", "")})
+        g["qty"] += num(r.get("quantity"))
+        g["gross"] += num(r.get("gross_amount"))
 
     lines = []
     for g in groups.values():
@@ -298,29 +346,22 @@ def build_from_lines(lines_in: list, period_from: str, period_to: str,
 def list_outlets() -> list:
     """Distinct Odel outlet names in the store (for the console dropdown)."""
     seen = set()
-    if os.path.exists(SALES_LINES):
-        with open(SALES_LINES, newline="", encoding="utf-8-sig") as fh:
-            for r in csv.DictReader(fh):
-                if r["channel"] == "odel":
-                    loc = (r.get("location") or "").strip()
-                    if loc:
-                        seen.add(loc)
+    for r in _odel_rows():
+        loc = (r.get("location") or "").strip()
+        if loc:
+            seen.add(loc)
     return sorted(seen)
 
 
 def odel_date_range() -> tuple:
     """(min_date, max_date) of Odel rows, ISO strings, for sensible defaults."""
     lo = hi = ""
-    if os.path.exists(SALES_LINES):
-        with open(SALES_LINES, newline="", encoding="utf-8-sig") as fh:
-            for r in csv.DictReader(fh):
-                if r["channel"] != "odel":
-                    continue
-                d = (r.get("order_date") or "")[:10]
-                if not d:
-                    continue
-                lo = d if not lo or d < lo else lo
-                hi = d if not hi or d > hi else hi
+    for r in _odel_rows():
+        d = (r.get("order_date") or "")[:10]
+        if not d:
+            continue
+        lo = d if not lo or d < lo else lo
+        hi = d if not hi or d > hi else hi
     return lo, hi
 
 
@@ -339,6 +380,8 @@ def issue_invoice(inv: dict) -> dict:
     ledger. Returns the invoice with its FINAL numbers. Rendering (Sheet + PDF)
     is a separate step done by the Google layer; its ids are recorded via
     record_render()."""
+    if db_backend():
+        return _issue_invoice_db(inv)
     c = load_counter()
     fkb_n, isi_n = int(c["fkb_next"]), int(c["isi_next"])
     when = datetime.now()
@@ -375,8 +418,136 @@ def issue_invoice(inv: dict) -> dict:
     return inv
 
 
+def _stamp(inv: dict, fkb_n: int, isi_n: int, when: datetime) -> dict:
+    inv = dict(inv)
+    inv["numbers"] = {
+        "fkb_n": fkb_n, "isi_n": isi_n,
+        "fkb": fk_number(fkb_n), "isi": isi_number(isi_n),
+        "tax_invoice_number": tax_invoice_number(fkb_n, when),
+        "footer_ref": f"{fk_number(fkb_n)} {isi_number(isi_n)}",
+    }
+    inv["issued_at"] = when.isoformat(timespec="seconds")
+    return inv
+
+
+def _issue_invoice_db(inv: dict) -> dict:
+    """Database version: read the counter under a row lock, insert the ledger
+    row (with the full invoice JSON, so the PDF can be re-rendered later) and
+    advance the counter, all in ONE transaction. Two people issuing at the same
+    moment get consecutive numbers, never the same one."""
+    import db
+    from db import PH, T
+    con = db.connect()
+    try:
+        if db.IS_PG:
+            cur = con.cursor()
+            cur.execute(f"SELECT fkb_next, isi_next FROM {T('invoice_counter')} "
+                        f"WHERE id = 1 FOR UPDATE")
+        else:
+            con.isolation_level = None
+            cur = con.cursor()
+            cur.execute("BEGIN IMMEDIATE")
+            cur.execute(f"SELECT fkb_next, isi_next FROM {T('invoice_counter')} WHERE id = 1")
+        row = cur.fetchone()
+        if row is None:
+            raise CounterMissing("The invoice counter is not in the database yet. "
+                                 "Run: py pipeline/migrate_to_db.py")
+        fkb_n, isi_n = int(row[0]), int(row[1])
+        inv = _stamp(inv, fkb_n, isi_n, datetime.now())
+        n = inv["numbers"]
+        led = {
+            "fkb": n["fkb"], "isi": n["isi"], "tax_invoice_number": n["tax_invoice_number"],
+            "invoice_date": inv["invoice_date"], "delivery_date": inv.get("delivery_date", ""),
+            "period_from": inv["period_from"], "period_to": inv["period_to"],
+            "outlet": inv.get("outlet", ""), "customer": inv["customer"]["name"],
+            "subtotal": inv["subtotal"], "discount": inv["discount"], "vat": inv["vat"],
+            "total": inv["total"], "n_lines": len(inv["lines"]), "sheet_id": "",
+            "sheet_url": "", "pdf_path": "", "issued_at": inv["issued_at"],
+            "payload": json.dumps(inv, ensure_ascii=False),
+        }
+        cols = db.LEDGER_COLS
+        # plain INSERT: an existing FKB number makes this fail instead of overwriting
+        cur.execute(f"INSERT INTO {T('invoice_ledger')} ({', '.join(cols)}) "
+                    f"VALUES ({', '.join([PH] * len(cols))})", [led[c] for c in cols])
+        cur.execute(f"UPDATE {T('invoice_counter')} SET fkb_next = {PH}, isi_next = {PH} "
+                    f"WHERE id = 1", [fkb_n + 1, isi_n + 1])
+        cur.execute("COMMIT") if not db.IS_PG else con.commit()
+        return inv
+    except Exception:
+        try:
+            con.rollback() if db.IS_PG else con.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+
+
+def ledger_rows() -> list:
+    """Issued invoices, newest first (database or CSV)."""
+    if db_backend():
+        import db
+        from db import T
+        con = db.connect()
+        try:
+            cur = con.cursor()
+            cols = [c for c in db.LEDGER_COLS if c != "payload"]
+            cur.execute(f"SELECT {', '.join(cols)}, payload IS NOT NULL FROM "
+                        f"{T('invoice_ledger')} ORDER BY fkb DESC")
+            out = []
+            for row in cur.fetchall():
+                d = dict(zip(cols + ["has_payload"], row))
+                for k in ("subtotal", "discount", "vat", "total"):
+                    d[k] = float(d[k]) if d[k] is not None else None
+                d["has_payload"] = bool(d["has_payload"])
+                out.append(d)
+            return out
+        finally:
+            con.close()
+    if not os.path.exists(LEDGER):
+        return []
+    with open(LEDGER, newline="", encoding="utf-8") as fh:
+        return sorted(csv.DictReader(fh), key=lambda r: r["fkb"], reverse=True)
+
+
+def ledger_payload(fkb: str) -> dict | None:
+    """The full issued invoice (for re-rendering its PDF)."""
+    if db_backend():
+        import db
+        from db import PH, T
+        con = db.connect()
+        try:
+            cur = con.cursor()
+            cur.execute(f"SELECT payload FROM {T('invoice_ledger')} WHERE fkb = {PH}", [fkb])
+            row = cur.fetchone()
+            return json.loads(row[0]) if row and row[0] else None
+        finally:
+            con.close()
+    p = os.path.join(PENDING_DIR, f"{fkb}.json")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+    return None
+
+
 def record_render(fkb: str, sheet_id: str = "", sheet_url: str = "", pdf_path: str = "") -> None:
     """Fill in the Google Sheet / PDF locations on a ledger row after rendering."""
+    if db_backend():
+        import db
+        from db import PH, T
+        sets, args = [], []
+        for k, v in (("sheet_id", sheet_id), ("sheet_url", sheet_url), ("pdf_path", pdf_path)):
+            if v:
+                sets.append(f"{k} = {PH}"); args.append(v)
+        if sets:
+            con = db.connect()
+            try:
+                con.cursor().execute(f"UPDATE {T('invoice_ledger')} SET {', '.join(sets)} "
+                                     f"WHERE fkb = {PH}", args + [fkb])
+                con.commit()
+            finally:
+                con.close()
+        return
     if not os.path.exists(LEDGER):
         return
     rows = list(csv.DictReader(open(LEDGER, encoding="utf-8")))

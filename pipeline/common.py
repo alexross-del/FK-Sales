@@ -128,7 +128,20 @@ def extract_fk_sku(text: str):
 # ---------------------------------------------------------------------------
 # SKU map: (channel, channel_key) -> master_sku
 # ---------------------------------------------------------------------------
+def db_backend() -> bool:
+    """True when the canonical store is the database rather than the CSV.
+    FK_STORE=db|csv forces it; otherwise a Postgres DATABASE_URL means DB."""
+    forced = os.environ.get("FK_STORE", "").strip().lower()
+    if forced in ("db", "csv"):
+        return forced == "db"
+    return os.environ.get("DATABASE_URL", "").strip().startswith(
+        ("postgres://", "postgresql://"))
+
+
 def load_sku_map() -> dict:
+    if db_backend():
+        import salesdb
+        return salesdb.load_sku_map()
     mapping = {}
     if os.path.exists(SKU_MAP):
         with open(SKU_MAP, newline="", encoding="utf-8-sig") as fh:
@@ -141,6 +154,10 @@ def load_sku_map() -> dict:
 def append_sku_map(new_rows: list):
     """Append newly-learned mappings (dedup on channel+channel_key)."""
     if not new_rows:
+        return
+    if db_backend():
+        import salesdb
+        salesdb.append_sku_map(new_rows)
         return
     existing = load_sku_map()
     header = ["channel", "channel_key", "master_sku", "product_name"]
@@ -266,22 +283,59 @@ def _read_store():
         return list(csv.DictReader(fh))
 
 
-def append_sales_lines(lines: list) -> int:
-    """Merge canonical rows into the store with order-level double-count
-    protection. Returns the net number of rows added/changed."""
-    os.makedirs(OUTPUT, exist_ok=True)
+def normalise_incoming(lines: list) -> list:
+    """SalesLine objects (or row dicts) -> row dicts, with alias re-mapping and
+    canonical-name corrections applied. Shared by the CSV and DB stores."""
     header = SalesLine.header()
     overrides = load_name_overrides()
     aliases = load_aliases()
-
-    # Incoming as row-dicts, with alias re-mapping + canonical-name corrections.
-    incoming = []
+    out = []
     for ln in lines:
-        ln.sku = apply_alias(ln.sku, ln.product_name, aliases)   # e.g. "Unseen" -> Dew Drop SKU
-        key = (ln.sku or "").strip().upper()
+        r = ({h: v for h, v in zip(header, ln.row())} if hasattr(ln, "row")
+             else {h: ln.get(h, "") for h in header})
+        r["sku"] = apply_alias(r.get("sku"), r.get("product_name"), aliases)  # e.g. "Unseen" -> Dew Drop SKU
+        key = (r["sku"] or "").strip().upper()
         if key in overrides:
-            ln.product_name = overrides[key]
-        incoming.append({h: v for h, v in zip(header, ln.row())})
+            r["product_name"] = overrides[key]
+        out.append(r)
+    return out
+
+
+def record_unmapped(channel: str, items: list):
+    """Queue channel product keys that have no master SKU yet (deduplicated)."""
+    if not items:
+        return
+    if db_backend():
+        import salesdb
+        salesdb.record_unmapped(channel, items)
+        return
+    os.makedirs(OUTPUT, exist_ok=True)
+    seen = set()
+    if os.path.exists(UNMAPPED):
+        with open(UNMAPPED, newline="", encoding="utf-8-sig") as fh:
+            for r in csv.DictReader(fh):
+                seen.add((r["channel"], r["channel_key"].lower()))
+    write_header = not os.path.exists(UNMAPPED)
+    with open(UNMAPPED, "a", newline="", encoding="utf-8-sig") as fh:
+        w = csv.writer(fh)
+        if write_header:
+            w.writerow(["channel", "channel_key", "suggested_master_sku"])
+        for it in sorted(set(items)):
+            if (channel, it.lower()) in seen:
+                continue
+            w.writerow([channel, it, ""])
+
+
+def append_sales_lines(lines: list, source: str = "") -> int:
+    """Merge canonical rows into the store with order-level double-count
+    protection. Returns the net number of rows added/changed."""
+    if db_backend():
+        import salesdb
+        return salesdb.ingest(lines, source=source)["changed"]
+    os.makedirs(OUTPUT, exist_ok=True)
+    header = SalesLine.header()
+    # Incoming as row-dicts, with alias re-mapping + canonical-name corrections.
+    incoming = normalise_incoming(lines)
 
     # Partition existing store into order-groups and singles.
     order_groups, singles = {}, []

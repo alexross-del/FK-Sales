@@ -42,7 +42,8 @@ SALE_COLS = SalesLine.header() + ["terminal_id", "receipt_no", "employee"]
 _NUMERIC = {"quantity", "gross_amount", "tax", "discount", "fees", "net_amount"}
 
 TABLES = ["sales_lines", "stores", "pos_terminals", "pos_sales", "pos_health",
-          "invoice_counter", "invoice_ledger"]
+          "invoice_counter", "invoice_ledger", "sku_map", "unmapped_skus",
+          "settings", "import_log"]
 
 
 def T(name: str) -> str:
@@ -123,7 +124,28 @@ def _ddl():
   fkb text PRIMARY KEY, isi text, tax_invoice_number text, invoice_date text,
   delivery_date text, period_from text, period_to text, outlet text,
   customer text, subtotal {n}, discount {n}, vat {n}, total {n},
-  n_lines {i}, sheet_id text, sheet_url text, pdf_path text, issued_at text
+  n_lines {i}, sheet_id text, sheet_url text, pdf_path text, issued_at text,
+  payload text
+)""",
+        # channel product key -> master SKU (was output/sku_map.csv)
+        f"""CREATE TABLE IF NOT EXISTS {T('sku_map')} (
+  map_key text PRIMARY KEY, channel text, channel_key text,
+  master_sku text, product_name text
+)""",
+        # products seen without a master SKU (was output/unmapped_skus.csv)
+        f"""CREATE TABLE IF NOT EXISTS {T('unmapped_skus')} (
+  map_key text PRIMARY KEY, channel text, channel_key text,
+  suggested_master_sku text, first_seen text
+)""",
+        # small JSON settings (payment fees, Daraz tokens, seeding marker)
+        f"""CREATE TABLE IF NOT EXISTS {T('settings')} (
+  key text PRIMARY KEY, value text, updated_at text
+)""",
+        # one row per import/sync run (no file contents, no customer data)
+        f"""CREATE TABLE IF NOT EXISTS {T('import_log')} (
+  run_id text PRIMARY KEY, at text, channel text, source text,
+  rows_in {i}, added {i}, replaced {i}, removed {i}, skipped {i},
+  net_delta {n}, date_from text, date_to text
 )""",
     ]
     if IS_PG:
@@ -150,6 +172,7 @@ def _migrate_columns(cur):
     adds = {
         "stores": ["trading_open text", "trading_close text"],
         "pos_terminals": ["last_health_at text", "label text"],
+        "invoice_ledger": ["payload text"],
     }
     for table, cols in adds.items():
         for col in cols:
@@ -266,6 +289,18 @@ def fetch_sales(channel=None, date_from=None, date_to=None) -> list:
 # ---------------------------------------------------------------------------
 # Invoice counter + ledger (mirrors invoicing.py's JSON/CSV, now in the DB)
 # ---------------------------------------------------------------------------
+def get_counter_row():
+    """The stored counter, or None if the database has never been given one."""
+    con = connect()
+    try:
+        cur = con.cursor()
+        cur.execute(f"SELECT fkb_next, isi_next FROM {T('invoice_counter')} WHERE id=1")
+        row = cur.fetchone()
+        return {"fkb_next": int(row[0]), "isi_next": int(row[1])} if row else None
+    finally:
+        con.close()
+
+
 def get_counter() -> dict:
     con = connect()
     try:
@@ -291,7 +326,7 @@ def set_counter(fkb_next: int, isi_next: int):
 LEDGER_COLS = ["fkb", "isi", "tax_invoice_number", "invoice_date", "delivery_date",
                "period_from", "period_to", "outlet", "customer", "subtotal",
                "discount", "vat", "total", "n_lines", "sheet_id", "sheet_url",
-               "pdf_path", "issued_at"]
+               "pdf_path", "issued_at", "payload"]
 _LEDGER_NUM = {"subtotal", "discount", "vat", "total", "n_lines"}
 
 

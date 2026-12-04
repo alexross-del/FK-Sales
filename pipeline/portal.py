@@ -158,7 +158,7 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .off{background:#3A1F22;color:#F2A69C}}
 :root[data-theme="dark"] .off{background:#3A1F22;color:#F2A69C}
 .topnav{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
-.topnav .actions{display:flex;gap:8px;align-items:center}
+.topnav .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .topnav form{margin:0}
 a{color:var(--accent)}
 """
@@ -200,14 +200,36 @@ def login_page(error: str = "", next_path: str = "/") -> str:
 </form></div>""")
 
 
-NAV = """<div id="fk-nav" style="position:fixed;top:12px;right:16px;z-index:1000;display:flex;gap:8px;
- font:600 12px 'DM Sans',system-ui,sans-serif">
-<a href="/tills" style="padding:7px 12px;border-radius:10px;background:var(--accent);color:#fff;
- text-decoration:none;box-shadow:var(--shadow)">Tills</a>
-<form method="post" action="/logout" style="margin:0"><button type="submit"
+def _nav_link(href, label, primary=False):
+    style = ("background:var(--accent);color:#fff;border:1px solid var(--accent)" if primary else
+             "background:var(--surface);color:var(--ink);border:1px solid var(--line)")
+    return (f'<a href="{href}" style="padding:7px 12px;border-radius:10px;{style};'
+            f'text-decoration:none;box-shadow:var(--shadow)">{label}</a>')
+
+
+# floating buttons injected into the dashboard page
+NAV = ("""<div id="fk-nav" style="position:fixed;top:12px;right:16px;z-index:1000;display:flex;
+ gap:8px;flex-wrap:wrap;justify-content:flex-end;font:600 12px 'DM Sans',system-ui,sans-serif">"""
+       + _nav_link("/imports", "Imports", True) + _nav_link("/invoices", "Invoices")
+       + _nav_link("/tills", "Tills") +
+       """<form method="post" action="/logout" style="margin:0"><button type="submit"
  style="padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
  color:var(--ink);font:inherit;cursor:pointer;box-shadow:var(--shadow)">Sign out</button></form>
-</div>"""
+</div>""")
+
+PAGES = [("/", "Dashboard"), ("/imports", "Imports"), ("/invoices", "Invoices"),
+         ("/tills", "Tills")]
+
+
+def topnav(active: str, eyebrow: str) -> str:
+    """Header for the portal's own pages: wordmark + page links + sign out."""
+    links = "".join(
+        f"<a class='btn{' primary' if href == active else ''}' href='{href}'>{label}</a>"
+        for href, label in PAGES)
+    return (f"<div class='topnav'><div><a class='brandlogo' href='/'>forestkind"
+            f"<span class='pd'>.</span></a><p class='eyebrow'>{html.escape(eyebrow)}</p></div>"
+            f"<div class='actions'>{links}<form method='post' action='/logout'>"
+            f"<button class='btn' type='submit'>Sign out</button></form></div></div>")
 
 
 def dashboard_page(period: str | None = None) -> str:
@@ -270,12 +292,7 @@ def tills_page() -> str:
     local = now.astimezone(pos._tz(pos.DEFAULT_TZ)).strftime("%Y-%m-%d %H:%M")
     mins = REFRESH_SECONDS // 60
     body = f"""<div class='wrap'>
-<div class='topnav'>
-  <div><a class='brandlogo' href='/'>forestkind<span class='pd'>.</span></a>
-    <p class='eyebrow'>Till status</p></div>
-  <div class='actions'><a class='btn' href='/'>Dashboard</a>
-    <form method='post' action='/logout'><button class='btn' type='submit'>Sign out</button></form></div>
-</div>
+{topnav('/tills', 'Till status')}
 <h1>Tills</h1>
 <p class='lead'>Updated {local} (Colombo). This page refreshes every {mins} minutes.</p>
 <div class='card'>

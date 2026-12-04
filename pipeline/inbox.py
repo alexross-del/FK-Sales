@@ -26,7 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "adapters"))
-from common import ROOT, append_sales_lines, append_sku_map  # noqa: E402
+from common import ROOT, append_sales_lines, append_sku_map, record_unmapped  # noqa: E402
 import odel, ubereats, daraz, woocommerce  # noqa: E402
 
 INBOX = os.path.join(ROOT, "data", "inbox")
@@ -41,9 +41,13 @@ def _tokens(path):
     ext = path.lower().rsplit(".", 1)[-1]
     toks = set()
     if ext in ("xlsx", "xlsm"):
+        import warnings
         import openpyxl
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")   # "Workbook contains no default style"
+            wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         for ws in wb.worksheets:
+            ws.reset_dimensions()   # some exports (Daraz) carry a wrong dimension tag
             for i, row in enumerate(ws.iter_rows(values_only=True)):
                 if i >= 8:
                     break
@@ -92,29 +96,44 @@ def detect(path):
 # ---------------------------------------------------------------------------
 # Import one file via the right adapter's parser (direct, no folder rescans)
 # ---------------------------------------------------------------------------
-def _import(channel, path):
+def parse_file(channel, path):
+    """Parse one export with the right adapter. Returns
+    (lines, learned_sku_map_rows, unmapped_keys, skipped_count)."""
     if channel == "odel":
-        lines, learned, _ = odel.parse(path)
-        append_sku_map(learned)
-        return append_sales_lines(lines)
+        lines, learned, unmapped = odel.parse(path)
+        return lines, learned, unmapped, 0
     if channel == "ubereats":
         lines, unmapped = ubereats.parse(path)
-        n = append_sales_lines(lines)
-        ubereats._write_unmapped(unmapped)
-        return n
+        return lines, [], unmapped, 0
     if channel == "daraz":
-        lines, unmapped, _ = daraz.parse_export(path)
-        n = append_sales_lines(lines)
-        daraz._write_unmapped(unmapped)
-        return n
+        lines, unmapped, skipped = daraz.parse_export(path)
+        return lines, [], unmapped, len(skipped)
     if channel == "woocommerce":
-        data = json.load(open(path, encoding="utf-8"))
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
         orders = data if isinstance(data, list) else data.get("orders", [])
-        lines, unmapped, _ = woocommerce.parse_orders(orders)
-        n = append_sales_lines(lines)
-        woocommerce._write_unmapped(unmapped)
-        return n
-    return 0
+        lines, unmapped, skipped = woocommerce.parse_orders(orders)
+        return lines, [], unmapped, len(skipped)
+    raise ValueError(f"no parser for channel {channel!r}")
+
+
+def _import(channel, path):
+    lines, learned, unmapped, _ = parse_file(channel, path)
+    append_sku_map(learned)
+    n = append_sales_lines(lines, source=os.path.basename(path))
+    record_unmapped(channel, unmapped)
+    if channel == "woocommerce":
+        woocommerce.apply_payment_fees(_payment_fees())
+    return n
+
+
+def _payment_fees():
+    from common import db_backend
+    if db_backend():
+        import salesdb
+        return salesdb.get_payment_fees()
+    cfg = woocommerce._load_config() or {}
+    return cfg.get("payment_fees", {})
 
 
 def _archive(path, subdir):

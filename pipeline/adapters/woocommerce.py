@@ -52,7 +52,7 @@ _RETRY_CODES = {403, 408, 429, 500, 502, 503, 504}
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import (  # noqa: E402
     SalesLine, INCOMING, OUTPUT, UNMAPPED, num, iso_date, now_iso,
-    append_sales_lines, load_sku_map, extract_fk_sku,
+    append_sales_lines, load_sku_map, record_unmapped, extract_fk_sku,
 )
 
 CHANNEL = "woocommerce"
@@ -124,6 +124,7 @@ def fetch_orders(cfg):
         params["page"] = str(page)
         url = f"{base}/wp-json/wc/v3/orders?" + urllib.parse.urlencode(params)
         batch, headers = _get(url, cfg["consumer_key"], cfg["consumer_secret"],
+                              attempts=int(cfg.get("attempts", 5)),
                               extra_headers=cfg.get("extra_headers"))
         if not batch:
             break
@@ -227,7 +228,11 @@ def apply_payment_fees(fees):
     """Recompute WooCommerce rows' fees/net from a {bucket: pct} table. Runs over
     the whole store so it's idempotent and takes effect without a re-sync."""
     import csv
-    from common import SALES_LINES  # local import to avoid cycles
+    from common import SALES_LINES, db_backend  # local import to avoid cycles
+    if db_backend():
+        import salesdb
+        salesdb.apply_payment_fees(fees)
+        return
     if not os.path.exists(SALES_LINES):
         return
     fees = {k: float(v or 0) for k, v in (fees or {}).items()}
@@ -251,25 +256,23 @@ def apply_payment_fees(fees):
 
 
 def _write_unmapped(items):
-    if not items:
-        return
-    os.makedirs(OUTPUT, exist_ok=True)
-    seen = set()
-    if os.path.exists(UNMAPPED):
-        with open(UNMAPPED, newline="", encoding="utf-8-sig") as fh:
-            import csv
-            for r in csv.DictReader(fh):
-                seen.add((r["channel"], r["channel_key"].lower()))
-    write_header = not os.path.exists(UNMAPPED)
-    import csv
-    with open(UNMAPPED, "a", newline="", encoding="utf-8-sig") as fh:
-        w = csv.writer(fh)
-        if write_header:
-            w.writerow(["channel", "channel_key", "suggested_master_sku"])
-        for it in sorted(set(items)):
-            if (CHANNEL, it.lower()) in seen:
-                continue
-            w.writerow([CHANNEL, it, ""])
+    record_unmapped(CHANNEL, items)
+
+
+def env_config():
+    """Hosted config from env vars: WOO_BASE_URL, WOO_CONSUMER_KEY,
+    WOO_CONSUMER_SECRET, optional WOO_EXTRA_HEADERS (JSON) and WOO_DAYS_BACK."""
+    base = os.environ.get("WOO_BASE_URL", "").strip()
+    key = os.environ.get("WOO_CONSUMER_KEY", "").strip()
+    secret = os.environ.get("WOO_CONSUMER_SECRET", "").strip()
+    if not (base and key and secret):
+        return None
+    extra = {}
+    if os.environ.get("WOO_EXTRA_HEADERS", "").strip():
+        extra = json.loads(os.environ["WOO_EXTRA_HEADERS"])
+    return {"base_url": base, "consumer_key": key, "consumer_secret": secret,
+            "statuses": ["completed", "processing"], "extra_headers": extra,
+            "days_back": int(os.environ.get("WOO_DAYS_BACK", "60") or 60)}
 
 
 def _load_config():
@@ -313,8 +316,14 @@ def run():
 
     require_paid = cfg.get("require_paid", True) if cfg else True
     lines, unmapped, skipped = parse_orders(orders, require_paid=require_paid)
-    written = append_sales_lines(lines)
-    apply_payment_fees((cfg or {}).get("payment_fees", {}))   # apply any per-method fees
+    written = append_sales_lines(lines, source=f"woocommerce {source}")
+    from common import db_backend
+    if db_backend():
+        import salesdb
+        fees = salesdb.get_payment_fees()
+    else:
+        fees = (cfg or {}).get("payment_fees", {})
+    apply_payment_fees(fees)   # apply any per-method fees
     _write_unmapped(unmapped)
     print(f"[woocommerce] source: {source}. parsed {len(lines)} lines, "
           f"{written} new, {len(set(unmapped))} product(s) needing a SKU map")

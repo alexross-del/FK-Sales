@@ -4,6 +4,7 @@ HTTP layer for the portal: one dependency-free WSGI app.
     /api/pos/*                till API (JSON, per-till keys), see docs/POS_API.md
     /api                      service check (JSON)
     /, /tills, /login, /logout  browser pages behind a password (pipeline/portal.py)
+    /imports, /invoices, /portal/api/*  imports, syncs, invoicing (pipeline/portal_ops.py)
 
 Vercel runs it via app.py at the repo root (its default Python entrypoint).
 Locally, pipeline/pos_devserver.py serves the same app. Errors map to JSON
@@ -16,6 +17,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import sys
 import traceback
 import urllib.parse
@@ -125,12 +127,32 @@ def _portal(method, path, query, headers, read_body):
         return 200, [], portal.login_page(next_path=query.get("next", "/"))
     if path == "/logout" and method == "POST":
         return 303, [portal.set_cookie_header("", 0), ("Location", "/login")], None
-    if path in ("/", "/tills") and method == "GET":
+    if path.startswith("/portal/api/"):
+        return _portal_api(method, path, query, headers, read_body)
+    if path == "/invoices/pdf" and method == "GET":
+        if not portal.session_from(headers):
+            return 303, [("Location", "/login?next=/invoices")], None
+        import portal_ops
+        fkb = query.get("fkb", "")
+        pdf = portal_ops.invoice_pdf(fkb) if re.fullmatch(r"FKB\d{5}", fkb) else None
+        if pdf is None:
+            return 404, [], portal._page("Not found", "<div class='box'><h1>No PDF</h1>"
+                                         "<p>That invoice has no stored details.</p></div>")
+        return 200, [("Content-Disposition", f'attachment; filename="{fkb}.pdf"')], \
+            Raw(pdf, "application/pdf")
+    if path in ("/", "/tills", "/imports", "/invoices") and method == "GET":
         if not portal.session_from(headers):
             loc = "/login" + ("" if path == "/" else "?next=" + path)
             return 303, [("Location", loc)], None
         try:
-            page = portal.dashboard_page() if path == "/" else portal.tills_page()
+            if path == "/":
+                page = portal.dashboard_page()
+            elif path == "/tills":
+                page = portal.tills_page()
+            else:
+                import portal_ops
+                page = (portal_ops.imports_page() if path == "/imports"
+                        else portal_ops.invoices_page())
         except Exception:
             traceback.print_exc()
             return 503, [], portal._page("Unavailable", "<div class='box'><h1>Temporarily "
@@ -139,6 +161,53 @@ def _portal(method, path, query, headers, read_body):
         return 200, [], page
     return 404, [], portal._page("Not found", "<div class='box'><h1>Not found</h1>"
                                  "<p><a href='/'>Go to the dashboard</a></p></div>")
+
+
+class Raw:
+    """A non-HTML response body from _portal (JSON, PDF)."""
+    def __init__(self, data: bytes, ctype: str):
+        self.data, self.ctype = data, ctype
+
+
+MAX_UPLOAD = 4 * 1024 * 1024 + 4096
+
+
+def _json(status, obj):
+    return status, [], Raw(json.dumps(obj, separators=(",", ":")).encode("utf-8"),
+                           "application/json")
+
+
+def _portal_api(method, path, query, headers, read_body):
+    """JSON actions for the Imports / Invoices pages (session + custom header)."""
+    import imports
+    import invoicing
+    import portal_ops
+    import salesdb
+    if not portal.session_from(headers):
+        return _json(401, {"ok": False, "error": "Signed out. Sign in again."})
+    if method == "POST" and headers.get("X-FK-Portal") != "1":
+        return _json(403, {"ok": False, "error": "missing X-FK-Portal header"})
+    n = int(headers.get("Content-Length") or 0)
+    if n > MAX_UPLOAD:
+        return _json(413, {"ok": False, "error": "The file is larger than 4 MB."})
+    raw = read_body(n) if (method == "POST" and n) else b""
+    body_json = None
+    ctype = (headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    if ctype == "application/json":
+        try:
+            body_json = json.loads(raw or b"null")
+        except (ValueError, UnicodeDecodeError):
+            return _json(400, {"ok": False, "error": "body is not valid JSON"})
+    try:
+        return _json(200, portal_ops.api(method, path, query, body_json, raw))
+    except LookupError:
+        return _json(404, {"ok": False, "error": "not found"})
+    except (imports.ImportError_, salesdb.NotSeeded, invoicing.CounterMissing) as e:
+        return _json(400, {"ok": False, "error": str(e)})
+    except Exception:
+        traceback.print_exc()
+        return _json(500, {"ok": False, "error": "Server error; nothing was changed if this "
+                                                 "was an import. Try again."})
 
 
 def app(environ, start_response):
@@ -163,8 +232,14 @@ def app(environ, start_response):
     else:
         q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
         status, extra, page = _portal(method, clean, q, headers, read_body)
-        data = (page or "").encode("utf-8")
-        hdrs = (_HTML_HEADERS if page is not None else [("Cache-Control", "no-store")]) + extra
+        if isinstance(page, Raw):
+            data = page.data
+            hdrs = [("Content-Type", page.ctype), ("Cache-Control", "no-store"),
+                    ("X-Content-Type-Options", "nosniff")] + extra
+        else:
+            data = (page or "").encode("utf-8")
+            hdrs = (_HTML_HEADERS if page is not None
+                    else [("Cache-Control", "no-store")]) + extra
     start_response(f"{status} {_REASONS.get(status, '')}".strip(),
                    hdrs + [("Content-Length", str(len(data)))])
     return [data]

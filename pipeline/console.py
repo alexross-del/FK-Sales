@@ -29,7 +29,9 @@ _HEAVY_PATHS = ("/import", "/sync", "/payment-fees", "/invoice-issue", "/invoice
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "adapters"))
-from common import ROOT, OUTPUT, num  # noqa: E402
+import envfile  # noqa: E402
+envfile.load()   # DATABASE_URL in .env switches the console to the shared database
+from common import ROOT, OUTPUT, num, db_backend  # noqa: E402
 import inbox  # noqa: E402
 import woocommerce as wc  # noqa: E402
 import invoicing  # noqa: E402
@@ -77,8 +79,12 @@ def _payment_status():
         for r in csv.DictReader(open(p, encoding="utf-8-sig")):
             if r["channel"] == "woocommerce":
                 gross[wc.normalize_payment(r.get("payment_method", ""))] += num(r["gross_amount"])
-    cfg = json.load(open(wc.CONFIG, encoding="utf-8")) if os.path.exists(wc.CONFIG) else {}
-    fees = cfg.get("payment_fees", {}) or {}
+    if db_backend():
+        import salesdb
+        fees = salesdb.get_payment_fees()
+    else:
+        cfg = json.load(open(wc.CONFIG, encoding="utf-8")) if os.path.exists(wc.CONFIG) else {}
+        fees = cfg.get("payment_fees", {}) or {}
     buckets = list(wc.PAYMENT_BUCKETS)
     if gross.get("Other", 0) > 0:
         buckets.append("Other")
@@ -544,10 +550,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/payment-fees":
             body = self._body()
             fees = {k: float(v or 0) for k, v in (body.get("fees") or {}).items()}
-            cfg = json.load(open(wc.CONFIG, encoding="utf-8")) if os.path.exists(wc.CONFIG) else {}
-            cfg["payment_fees"] = fees
-            with open(wc.CONFIG, "w", encoding="utf-8") as fh:
-                json.dump(cfg, fh, indent=2)
+            if not db_backend():   # DB mode keeps the fees in the database settings
+                cfg = (json.load(open(wc.CONFIG, encoding="utf-8"))
+                       if os.path.exists(wc.CONFIG) else {})
+                cfg["payment_fees"] = fees
+                with open(wc.CONFIG, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh, indent=2)
             wc.apply_payment_fees(fees)     # recompute Woo rows in the store
             self._rebuild()
             return self._send(200, json.dumps({"methods": _payment_status()}))
@@ -555,14 +563,12 @@ class Handler(BaseHTTPRequestHandler):
             b = self._body()
             c = invoicing.load_counter()
             try:
-                if b.get("fkb_next") not in (None, ""):
-                    c["fkb_next"] = max(1, int(b["fkb_next"]))
-                if b.get("isi_next") not in (None, ""):
-                    c["isi_next"] = max(1, int(b["isi_next"]))
-            except (TypeError, ValueError):
-                return self._send(400, json.dumps({"error": "numbers must be whole integers"}))
-            invoicing.save_counter(c)
-            return self._send(200, json.dumps({"numbers": invoicing.peek_numbers()}))
+                nums = invoicing.set_next_numbers(
+                    b.get("fkb_next") if b.get("fkb_next") not in (None, "") else c["fkb_next"],
+                    b.get("isi_next") if b.get("isi_next") not in (None, "") else c["isi_next"])
+            except ValueError as e:
+                return self._send(400, json.dumps({"error": str(e)}))
+            return self._send(200, json.dumps({"numbers": nums}))
         if self.path == "/invoice-issue":
             b = self._body()
             when = None
@@ -621,7 +627,9 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"\nFK Sales Console running at  http://127.0.0.1:{PORT}\n(Ctrl+C to stop)\n")
+    store = "shared database (Supabase)" if db_backend() else "local CSV (output/)"
+    print(f"\nFK Sales Console running at  http://127.0.0.1:{PORT}\nStore: {store}\n"
+          f"(Ctrl+C to stop)\n")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

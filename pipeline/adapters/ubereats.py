@@ -30,7 +30,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import (  # noqa: E402
     SalesLine, INCOMING, OUTPUT, UNMAPPED, num, iso_date, now_iso,
-    append_sales_lines, load_sku_map,
+    append_sales_lines, load_sku_map, record_unmapped,
 )
 
 CHANNEL = "ubereats"
@@ -149,23 +149,7 @@ def _parse_order_history(reader):
 
 
 def _write_unmapped(items):
-    if not items:
-        return
-    os.makedirs(OUTPUT, exist_ok=True)
-    seen = set()
-    if os.path.exists(UNMAPPED):
-        with open(UNMAPPED, newline="", encoding="utf-8-sig") as fh:
-            for r in csv.DictReader(fh):
-                seen.add((r["channel"], r["channel_key"].lower()))
-    write_header = not os.path.exists(UNMAPPED)
-    with open(UNMAPPED, "a", newline="", encoding="utf-8-sig") as fh:
-        w = csv.writer(fh)
-        if write_header:
-            w.writerow(["channel", "channel_key", "suggested_master_sku"])
-        for it in sorted(set(items)):
-            if (CHANNEL, it.lower()) in seen:
-                continue
-            w.writerow([CHANNEL, it, ""])
+    record_unmapped(CHANNEL, items)
 
 
 def run():

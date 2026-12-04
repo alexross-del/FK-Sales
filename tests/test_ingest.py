@@ -1,0 +1,307 @@
+"""
+Database store tests: dedup import, SKU mapping, payment fees, invoicing and
+the portal's Imports / Invoices pages. SQLite by default, or Postgres:
+
+    py -m unittest tests/test_ingest.py
+    DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres FK_SCHEMA=fk_test \
+        py -m unittest tests/test_ingest.py
+"""
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "pipeline"))
+sys.path.insert(0, os.path.join(ROOT, "pipeline", "adapters"))
+if not os.environ.get("DATABASE_URL"):
+    os.environ.setdefault("FK_SQLITE", os.path.join(tempfile.mkdtemp(), "t.db"))
+os.environ["FK_STORE"] = "db"
+os.environ["FK_NO_CSV_EXPORT"] = "1"      # never touch output/ from tests
+import db  # noqa: E402
+import salesdb  # noqa: E402
+from common import SalesLine  # noqa: E402
+
+
+def _reset(seed=True):
+    con = db.connect()
+    cur = con.cursor()
+    if db.IS_PG:
+        cur.execute(f"DROP SCHEMA IF EXISTS {db.SCHEMA} CASCADE")
+    else:
+        for t in db.TABLES:
+            cur.execute(f"DROP TABLE IF EXISTS {t}")
+    con.commit(); con.close()
+    db.init_schema()
+    if seed:
+        salesdb.set_setting(salesdb.SEEDED_KEY, "test")
+
+
+def line(channel, oid, sku, net, fees=0.0, day="2026-10-05", qty=1.0, loc="Online"):
+    return SalesLine(channel=channel, order_id=oid, order_date=day, location=loc, sku=sku,
+                     product_name=sku, quantity=qty, currency="LKR",
+                     gross_amount=net + fees, tax=0.0, discount=0.0, fees=fees,
+                     net_amount=net, order_status="ok", payment_method="",
+                     source_file="t", ingested_at="t")
+
+
+def total(channel=None):
+    return round(sum(r["net_amount"] for r in db.fetch_sales(channel=channel)), 2)
+
+
+class IngestTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+
+    def test_new_orders_added_and_reimport_skipped(self):
+        rows = [line("ubereats", "A1", "FK-X-1", 100), line("ubereats", "A1", "FK-X-2", 50),
+                line("ubereats", "A2", "FK-X-1", 70)]
+        r = salesdb.ingest(rows)
+        self.assertEqual((r["added"], r["replaced"], r["skipped"]), (3, 0, 0))
+        r = salesdb.ingest(rows)
+        self.assertEqual((r["added"], r["skipped"]), (0, 3))
+        self.assertEqual(total(), 220)
+
+    def test_richer_order_replaces_thinner(self):
+        salesdb.ingest([line("ubereats", "A1", "LUMP", 150)])
+        richer = [line("ubereats", "A1", "FK-X-1", 90, fees=10),
+                  line("ubereats", "A1", "FK-X-2", 45, fees=5)]
+        prev = salesdb.ingest(richer, dry_run=True)
+        self.assertEqual((prev["replaced"], prev["removed"]), (2, 1))
+        self.assertEqual(prev["net_delta"], -15)
+        self.assertEqual(total(), 150)                     # dry run wrote nothing
+        salesdb.ingest(richer)
+        self.assertEqual(total(), 135)
+        self.assertEqual(len(db.fetch_sales()), 2)
+        # the thinner version arriving again is ignored
+        r = salesdb.ingest([line("ubereats", "A1", "LUMP", 150)])
+        self.assertEqual(r["skipped"], 1)
+        self.assertEqual(total(), 135)
+
+    def test_odel_rows_dedup_on_full_row(self):
+        a = line("odel", "ITM1", "FK-A-1", 500, loc="ODEL Alexandra", qty=2)
+        b = line("odel", "ITM1", "FK-A-1", 500, loc="ODEL Dharmapala", qty=2)
+        r = salesdb.ingest([a, b])
+        self.assertEqual(r["added"], 2)
+        r = salesdb.ingest([a, b, line("odel", "ITM1", "FK-A-1", 250, loc="ODEL Alexandra")])
+        self.assertEqual((r["added"], r["skipped"]), (1, 2))
+
+    def test_identical_lines_in_one_order_both_kept(self):
+        rows = [line("woocommerce", "W1", "FK-A-1", 100), line("woocommerce", "W1", "FK-A-1", 100)]
+        salesdb.ingest(rows)
+        self.assertEqual(len(db.fetch_sales()), 2)
+
+    def test_pos_rows_untouched(self):
+        salesdb.ingest([line("retail", "", "FK-A-1", 10)])
+        salesdb.ingest([line("odel", "I", "FK-A-1", 20)])
+        self.assertEqual(total("retail"), 10)
+
+    def test_refuses_until_seeded(self):
+        _reset(seed=False)
+        with self.assertRaises(salesdb.NotSeeded):
+            salesdb.ingest([line("odel", "I", "FK-A-1", 20)])
+        salesdb.ingest([line("odel", "I", "FK-A-1", 20)], require_seeded=False)
+
+    def test_map_product_relabels_rows(self):
+        salesdb.ingest([line("woocommerce", "W1", "HaMa250Or", 100)])
+        salesdb.record_unmapped("woocommerce", ["HaMa250Or"])
+        self.assertEqual(len(salesdb.list_unmapped()), 1)
+        n = salesdb.map_product("woocommerce", "HaMa250Or", "fk-hm-or-11")
+        self.assertEqual(n, 1)
+        self.assertEqual(db.fetch_sales()[0]["sku"], "FK-HM-OR-11")
+        self.assertEqual(salesdb.list_unmapped(), [])
+        self.assertIn(("woocommerce", "hama250or"), salesdb.load_sku_map())
+
+    def test_payment_fees_recalculate_net(self):
+        r = line("woocommerce", "W1", "FK-A-1", 1000)
+        r.payment_method = "Koko: Buy Now Pay Later"
+        salesdb.ingest([r])
+        salesdb.apply_payment_fees({"Koko": 5})
+        row = db.fetch_sales()[0]
+        self.assertEqual((row["fees"], row["net_amount"]), (50, 950))
+        self.assertEqual(salesdb.get_payment_fees(), {"Koko": 5.0})
+
+
+class DarazExportTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+
+    def test_csv_export_without_pandas(self):
+        import daraz
+        p = os.path.join(tempfile.mkdtemp(), "d.csv")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("orderNumber,status,itemName,sellerSku,unitPrice,paidPrice,createTime\n"
+                     "123,delivered,Mask,FK-HM-WB-10,2500,2300,01 Oct 2026 10:00\n"
+                     "124,canceled,Mask,FK-HM-WB-10,2500,2500,02 Oct 2026 10:00\n")
+        lines, unmapped, skipped = daraz.parse_export(p)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0].order_id, lines[0].order_date, lines[0].net_amount,
+                          lines[0].discount), ("123", "2026-10-01", 2300.0, 200.0))
+        self.assertEqual(len(skipped), 1)
+
+
+class InvoiceTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        import invoicing
+        self.inv = invoicing
+        db.set_counter(6, 2346)
+        salesdb.ingest([line("odel", "I1", "FK-SHP-LR-03", 1000, qty=4, loc="ODEL Alexandra",
+                             day="2026-10-10")])
+
+    def test_issue_advances_counter_and_stores_payload(self):
+        inv = self.inv.build_invoice("2026-10-01", "2026-10-31")
+        self.assertEqual(inv["numbers"]["fkb"], "FKB00006")
+        out = self.inv.issue_invoice(inv)
+        self.assertEqual((out["numbers"]["fkb"], out["numbers"]["isi"]), ("FKB00006", "ISI02346"))
+        self.assertEqual(db.get_counter_row(), {"fkb_next": 7, "isi_next": 2347})
+        self.assertEqual(self.inv.ledger_payload("FKB00006")["total"], out["total"])
+        out2 = self.inv.issue_invoice(inv)
+        self.assertEqual(out2["numbers"]["fkb"], "FKB00007")
+
+    def test_cannot_set_counter_back_onto_issued_numbers(self):
+        self.inv.issue_invoice(self.inv.build_invoice("2026-10-01", "2026-10-31"))
+        with self.assertRaises(ValueError):
+            self.inv.set_next_numbers(6, 2400)
+        with self.assertRaises(ValueError):
+            self.inv.set_next_numbers(10, 2346)
+        self.assertEqual(self.inv.set_next_numbers(10, 2400)["fkb"], "FKB00010")
+
+    def test_missing_counter_never_restarts_at_one(self):
+        con = db.connect()
+        con.cursor().execute(f"DELETE FROM {db.T('invoice_counter')}")
+        con.commit(); con.close()
+        with self.assertRaises(self.inv.CounterMissing):
+            self.inv.issue_invoice(self.inv.build_from_lines(
+                [{"sku": "X", "qty": 1, "unit_price": 1}], "2026-10-01", "2026-10-31"))
+
+
+class PortalOpsTest(unittest.TestCase):
+    """Imports / Invoices pages and their JSON actions through the WSGI app."""
+
+    def setUp(self):
+        _reset()
+        db.set_counter(6, 2346)
+        os.environ["FK_ADMIN_TOKEN"] = "admintoken123"
+        os.environ["FK_PORTAL_PASSWORD"] = "correct-horse-battery"
+        import portal
+        portal.FAIL_DELAY_S = 0
+        self.cookie = "fk_session=" + portal.make_cookie()
+        import pos_devserver
+        self.srv = pos_devserver.serve(0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close()
+
+    def req(self, path, body=None, ctype="application/json", cookie=True, header=True):
+        h = {}
+        if cookie:
+            h["Cookie"] = self.cookie
+        if header:
+            h["X-FK-Portal"] = "1"
+        if body is not None:
+            h["Content-Type"] = ctype
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+        r = urllib.request.Request(self.base + path, data=body, headers=h,
+                                   method="POST" if body is not None else "GET")
+        try:
+            resp = urllib.request.urlopen(r)
+        except urllib.error.HTTPError as e:
+            resp = e
+        return resp.status if hasattr(resp, "status") else resp.code, resp.read()
+
+    def woo_file(self):
+        orders = [{"id": 501, "status": "completed", "date_paid": "2026-10-03T10:00:00",
+                   "currency": "LKR", "payment_method_title": "Cash on delivery",
+                   "line_items": [{"name": "Shampoo", "sku": "FK-SHP-LR-03", "quantity": 1,
+                                   "subtotal": "2000", "total": "1800", "total_tax": "0"}]},
+                  {"id": 502, "status": "pending", "line_items": []}]
+        return json.dumps(orders).encode()
+
+    def test_pages_need_login(self):
+        for p in ("/imports", "/invoices"):
+            r = urllib.request.Request(self.base + p)
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            try:
+                urllib.request.build_opener(NoRedirect).open(r)
+                st = 200
+            except urllib.error.HTTPError as e:
+                st = e.code
+            self.assertEqual(st, 303)
+        st, _ = self.req("/portal/api/fees", {"fees": {}}, cookie=False)
+        self.assertEqual(st, 401)
+
+    def test_post_needs_custom_header(self):
+        st, _ = self.req("/portal/api/fees", {"fees": {}}, header=False)
+        self.assertEqual(st, 403)
+
+    def test_pages_render(self):
+        for p in ("/imports", "/invoices", "/tills"):
+            st, body = self.req(p)
+            self.assertEqual(st, 200, p)
+            self.assertIn(b"forestkind", body)
+            self.assertIn(b"Invoices", body)
+
+    def test_upload_preview_then_commit(self):
+        st, body = self.req("/portal/api/imports/preview?name=orders.json", self.woo_file(),
+                            "application/octet-stream")
+        d = json.loads(body)
+        self.assertEqual(st, 200, d)
+        self.assertEqual((d["channel"], d["added"], d["excluded"]), ("woocommerce", 1, 1))
+        self.assertEqual(db.fetch_sales(), [])             # preview wrote nothing
+        st, body = self.req("/portal/api/imports/commit?name=orders.json", self.woo_file(),
+                            "application/octet-stream")
+        self.assertEqual(json.loads(body)["added"], 1)
+        st, body = self.req("/portal/api/imports/preview?name=orders.json", self.woo_file(),
+                            "application/octet-stream")
+        self.assertEqual(json.loads(body)["skipped"], 1)
+        self.assertEqual(len(salesdb.last_imports()), 1)
+        self.assertFalse([f for f in os.listdir(tempfile.gettempdir()) if f.startswith("fk_upload_")])
+
+    def test_bad_upload_explained(self):
+        st, body = self.req("/portal/api/imports/preview?name=x.xls", b"abc",
+                            "application/octet-stream")
+        self.assertEqual(st, 400)
+        self.assertIn("xlsx", json.loads(body)["error"])
+        st, body = self.req("/portal/api/imports/preview?name=x.csv", b"a,b\n1,2\n",
+                            "application/octet-stream")
+        self.assertIn("not recognised", json.loads(body)["error"])
+
+    def test_sync_not_configured(self):
+        for k in ("WOO_BASE_URL", "WOO_CONSUMER_KEY", "WOO_CONSUMER_SECRET"):
+            os.environ.pop(k, None)
+        st, body = self.req("/portal/api/sync/woocommerce", {})
+        self.assertEqual(st, 400)
+        self.assertIn("WOO_BASE_URL", json.loads(body)["error"])
+
+    def test_issue_invoice_and_pdf(self):
+        salesdb.ingest([line("odel", "I1", "FK-SHP-LR-03", 1000, qty=4, day="2026-10-10")])
+        st, body = self.req("/portal/api/invoices/preview?month=2026-10")
+        inv = json.loads(body)
+        self.assertEqual(inv["numbers"]["fkb"], "FKB00006")
+        st, body = self.req("/portal/api/invoices/issue", {
+            "month": "2026-10", "invoice_date": "2026-11-07", "delivery_date": "Oct 2026",
+            "discount": 0, "lines": inv["lines"]})
+        d = json.loads(body)
+        self.assertEqual((st, d["fkb"], d["isi"]), (200, "FKB00006", "ISI02346"))
+        st, pdf = self.req(d["pdf_url"])
+        self.assertEqual(st, 200)
+        self.assertTrue(pdf.startswith(b"%PDF"))
+        st, body = self.req("/portal/api/invoices/counter", {"fkb_next": 6, "isi_next": 2350})
+        self.assertEqual(st, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()
