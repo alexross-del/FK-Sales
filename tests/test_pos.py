@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime, timezone
@@ -222,6 +223,101 @@ class PosTest(unittest.TestCase):
             self.assertEqual(call("/sales")[0], 405)
         finally:
             srv.shutdown(); srv.server_close()
+
+
+class PortalTest(unittest.TestCase):
+    """Login, session cookie and the live pages, through the real WSGI app."""
+
+    def setUp(self):
+        _reset()
+        pos.upsert_store(STORE, "ForestKind Colombo")
+        self.auth = "Bearer " + pos.create_key(STORE, TERM)
+        os.environ["FK_ADMIN_TOKEN"] = "admintoken123"
+        os.environ["FK_PORTAL_PASSWORD"] = "correct-horse-battery"
+        import portal
+        portal.FAIL_DELAY_S = 0
+        import pos_devserver
+        self.srv = pos_devserver.serve(0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.srv.server_port}"
+
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close()
+
+    def req(self, path, data=None, cookie="", form=False):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(NoRedirect)
+        h = {"Cookie": cookie} if cookie else {}
+        body = None
+        if data is not None:
+            body = urllib.parse.urlencode(data).encode() if form else json.dumps(data).encode()
+            h["Content-Type"] = ("application/x-www-form-urlencoded" if form
+                                 else "application/json")
+        r = urllib.request.Request(self.base + path, data=body, headers=h,
+                                   method="POST" if data is not None else "GET")
+        try:
+            resp = opener.open(r)
+        except urllib.error.HTTPError as e:
+            resp = e
+        return resp.status if hasattr(resp, "status") else resp.code, dict(resp.headers), \
+            resp.read().decode()
+
+    def login(self, pw="correct-horse-battery"):
+        st, h, _ = self.req("/login", {"password": pw, "next": "/tills"}, form=True)
+        return st, h
+
+    def test_pages_need_login(self):
+        st, h, _ = self.req("/")
+        self.assertEqual((st, h["Location"]), (303, "/login"))
+        st, h, _ = self.req("/tills")
+        self.assertEqual(h["Location"], "/login?next=/tills")
+        self.assertEqual(self.req("/", cookie="fk_session=123.abc")[0], 303)
+
+    def test_wrong_password(self):
+        st, _h = self.login("nope")
+        self.assertEqual(st, 401)
+
+    def test_login_dashboard_tills_logout(self):
+        pos.ingest_sales(self.auth, body([sale("900", [item("FK-SHP-LR-03", 1, 1000,
+                                                             name="</script><b>x")])]))
+        pos.record_health(self.auth, {"store_id": STORE, "terminal_id": TERM,
+                                      "disk_free_gb": 9, "printer_ok": True})
+        st, h = self.login()
+        self.assertEqual((st, h["Location"]), (303, "/tills"))
+        self.assertIn("HttpOnly", h["Set-Cookie"]); self.assertIn("Secure", h["Set-Cookie"])
+        cookie = h["Set-Cookie"].split(";")[0]
+        st, h, page = self.req("/", cookie=cookie)
+        self.assertEqual(st, 200)
+        self.assertIn("FK store (POS)", page)
+        self.assertNotIn("</script><b>x", page)          # name cannot break out of <script>
+        self.assertEqual(h["X-Frame-Options"], "DENY")
+        st, _h, page = self.req("/tills", cookie=cookie)
+        self.assertEqual(st, 200)
+        self.assertIn("Online", page) if pos.terminal_status()[0]["trading_now"] else None
+        self.assertIn("900", page); self.assertIn("Disk free: 9", page)
+        st, _h, js = self.req("/api/pos/status", cookie=cookie)
+        self.assertEqual(st, 200)
+        st, h, _ = self.req("/logout", {}, cookie=cookie, form=True)
+        self.assertIn("Max-Age=0", h["Set-Cookie"])
+
+    def test_password_change_ends_sessions(self):
+        _st, h = self.login()
+        cookie = h["Set-Cookie"].split(";")[0]
+        os.environ["FK_PORTAL_PASSWORD"] = "a-different-long-password"
+        self.assertEqual(self.req("/", cookie=cookie)[0], 303)
+
+    def test_locked_without_config(self):
+        os.environ["FK_PORTAL_PASSWORD"] = "short"
+        st, _h, page = self.req("/login")
+        self.assertIn("locked", page)
+        self.assertEqual(self.login("short")[0], 401)
+
+    def test_open_redirect_blocked(self):
+        st, h, _ = self.req("/login", {"password": "correct-horse-battery",
+                                       "next": "//evil.example"}, form=True)
+        self.assertEqual(h["Location"], "/")
 
 
 if __name__ == "__main__":

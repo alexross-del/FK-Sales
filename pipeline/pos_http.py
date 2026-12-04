@@ -1,5 +1,9 @@
 """
-HTTP layer for the portal: one dependency-free WSGI app that routes /api/pos/*.
+HTTP layer for the portal: one dependency-free WSGI app.
+
+    /api/pos/*                till API (JSON, per-till keys), see docs/POS_API.md
+    /api                      service check (JSON)
+    /, /tills, /login, /logout  browser pages behind a password (pipeline/portal.py)
 
 Vercel runs it via app.py at the repo root (its default Python entrypoint).
 Locally, pipeline/pos_devserver.py serves the same app. Errors map to JSON
@@ -14,15 +18,18 @@ import json
 import os
 import sys
 import traceback
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import pos  # noqa: E402
+import portal  # noqa: E402
 
 _REASONS = {200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
             404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large",
-            415: "Unsupported Media Type", 503: "Service Unavailable"}
+            415: "Unsupported Media Type", 503: "Service Unavailable",
+            204: "No Content", 303: "See Other"}
 
 
 def check_admin(headers) -> None:
@@ -34,7 +41,8 @@ def check_admin(headers) -> None:
 
 
 def _status(headers, _body):
-    check_admin(headers)
+    if not portal.session_from(headers):
+        check_admin(headers)
     return {"ok": True, "terminals": pos.terminal_status()}
 
 
@@ -51,7 +59,7 @@ ROUTES = {
 def handle(method: str, path: str, headers: dict, read_body) -> tuple:
     """Framework-free core: returns (status, json_obj)."""
     path = path.split("?")[0].rstrip("/") or "/"
-    if path == "/" and method == "GET":
+    if path == "/api" and method == "GET":
         return 200, {"ok": True, "service": "fk-sales-portal",
                      "endpoints": sorted(ROUTES)}
     route = ROUTES.get(path)
@@ -96,6 +104,43 @@ class _Headers(dict):
         return super().get(key.lower(), default)
 
 
+_HTML_HEADERS = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
+                 ("X-Frame-Options", "DENY"), ("X-Content-Type-Options", "nosniff"),
+                 ("Referrer-Policy", "same-origin")]
+
+
+def _portal(method, path, query, headers, read_body):
+    """Browser pages. Returns (status, extra_headers, html_or_None)."""
+    if path == "/favicon.ico":
+        return 204, [], None
+    if path == "/login":
+        if method == "POST":
+            n = min(int(headers.get("Content-Length") or 0), 10_000)
+            form = portal.parse_form(read_body(n))
+            nxt = portal.safe_next(form.get("next", "/"))
+            if portal.check_password(form.get("password", "")):
+                return 303, [portal.set_cookie_header(portal.make_cookie()),
+                             ("Location", nxt)], None
+            return 401, [], portal.login_page("Incorrect password.", nxt)
+        return 200, [], portal.login_page(next_path=query.get("next", "/"))
+    if path == "/logout" and method == "POST":
+        return 303, [portal.set_cookie_header("", 0), ("Location", "/login")], None
+    if path in ("/", "/tills") and method == "GET":
+        if not portal.session_from(headers):
+            loc = "/login" + ("" if path == "/" else "?next=" + path)
+            return 303, [("Location", loc)], None
+        try:
+            page = portal.dashboard_page() if path == "/" else portal.tills_page()
+        except Exception:
+            traceback.print_exc()
+            return 503, [], portal._page("Unavailable", "<div class='box'><h1>Temporarily "
+                                         "unavailable</h1><p>The database could not be "
+                                         "reached. Try again shortly.</p></div>")
+        return 200, [], page
+    return 404, [], portal._page("Not found", "<div class='box'><h1>Not found</h1>"
+                                 "<p><a href='/'>Go to the dashboard</a></p></div>")
+
+
 def app(environ, start_response):
     path = environ.get("PATH_INFO") or "/"
     if not path.startswith("/api/"):   # some hosts pass the rewritten path
@@ -103,11 +148,23 @@ def app(environ, start_response):
             if str(environ.get(k, "")).startswith("/api/"):
                 path = environ[k]
                 break
-    status, obj = handle(environ.get("REQUEST_METHOD", "GET").upper(),
-                         path, _Headers(environ),
-                         lambda n: environ["wsgi.input"].read(n))
-    data = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    query = environ.get("QUERY_STRING", "")
+    if "?" in path:
+        path, query = path.split("?", 1)
+    method = environ.get("REQUEST_METHOD", "GET").upper()
+    headers = _Headers(environ)
+    read_body = lambda n: environ["wsgi.input"].read(n)  # noqa: E731
+    clean = path.rstrip("/") or "/"
+
+    if clean == "/api" or clean.startswith("/api/"):
+        status, obj = handle(method, clean, headers, read_body)
+        data = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        hdrs = [("Content-Type", "application/json"), ("Cache-Control", "no-store")]
+    else:
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+        status, extra, page = _portal(method, clean, q, headers, read_body)
+        data = (page or "").encode("utf-8")
+        hdrs = (_HTML_HEADERS if page is not None else [("Cache-Control", "no-store")]) + extra
     start_response(f"{status} {_REASONS.get(status, '')}".strip(),
-                   [("Content-Type", "application/json"), ("Cache-Control", "no-store"),
-                    ("Content-Length", str(len(data)))])
+                   hdrs + [("Content-Length", str(len(data)))])
     return [data]

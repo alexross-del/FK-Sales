@@ -924,6 +924,17 @@ tb.addEventListener('click',()=>{const h=tw.style.display==='none';
 """
 
 
+def render_html(data, extra_body: str = "") -> str:
+    """The self-contained dashboard page for aggregated data. extra_body is
+    injected just before </body> (the hosted portal adds its nav bar)."""
+    html = (HTML.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
+                .replace("__CHLABEL__", json.dumps(CHANNEL_LABEL))
+                .replace("__ALLCH__", json.dumps(ALL_CHANNELS)))
+    if extra_body:
+        html = html.replace("</body>", extra_body + "\n</body>", 1)
+    return html
+
+
 def main():
     args = sys.argv[1:]
     use_db = "--db" in args
@@ -939,9 +950,7 @@ def main():
         if not os.path.exists(SALES_LINES):
             print("No canonical store yet — run pipeline/run.py first."); return
         data = aggregate(period)
-    html = (HTML.replace("__DATA__", json.dumps(data))
-                .replace("__CHLABEL__", json.dumps(CHANNEL_LABEL))
-                .replace("__ALLCH__", json.dumps(ALL_CHANNELS)))
+    html = render_html(data)
     out = os.path.join(OUTPUT, "dashboard_db.html" if use_db else "dashboard.html")
     os.makedirs(OUTPUT, exist_ok=True)
     with open(out, "w", encoding="utf-8") as fh:
