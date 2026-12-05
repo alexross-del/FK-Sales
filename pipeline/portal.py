@@ -210,7 +210,8 @@ def _nav_link(href, label, primary=False):
 # floating buttons injected into the dashboard page
 NAV = ("""<div id="fk-nav" style="position:fixed;top:12px;right:16px;z-index:1000;display:flex;
  gap:8px;flex-wrap:wrap;justify-content:flex-end;font:600 12px 'DM Sans',system-ui,sans-serif">"""
-       + _nav_link("/imports", "Imports", True) + _nav_link("/invoices", "Invoices")
+       + _nav_link("/", "Dashboard", True) + _nav_link("/imports", "Imports")
+       + _nav_link("/invoices", "Invoices")
        + _nav_link("/tills", "Tills") +
        """<form method="post" action="/logout" style="margin:0"><button type="submit"
  style="padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
