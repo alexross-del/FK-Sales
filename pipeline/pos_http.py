@@ -64,7 +64,19 @@ def handle(method: str, path: str, headers: dict, read_body) -> tuple:
     path = path.split("?")[0].rstrip("/") or "/"
     if path == "/api" and method == "GET":
         return 200, {"ok": True, "service": "fk-sales-portal",
-                     "endpoints": sorted(ROUTES)}
+                     "endpoints": sorted(list(ROUTES) + ["/api/woo/webhook"])}
+    if path == "/api/woo/webhook":
+        if method != "POST":
+            return 405, {"ok": False, "error": "method not allowed"}
+        n = int(headers.get("Content-Length") or 0)
+        if n > pos.MAX_BODY_BYTES:
+            return 413, {"ok": False, "error": "body too large"}
+        try:
+            import imports
+            return imports.woo_webhook(headers, read_body(n) if n else b"")
+        except Exception:
+            traceback.print_exc()   # WooCommerce retries failed deliveries
+            return 503, {"ok": False, "error": "temporary server error, retry later"}
     route = ROUTES.get(path)
     if route is None:
         return 404, {"ok": False, "error": "not found", "path": path}

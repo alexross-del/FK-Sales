@@ -360,6 +360,32 @@ def ingest(lines: list, source: str = "", dry_run: bool = False,
     return result
 
 
+def remove_order(channel: str, order_id: str, source: str) -> int:
+    """Delete a stored order (e.g. cancelled or refunded after it was paid) and
+    log it. Returns the number of rows removed."""
+    con = db.connect()
+    try:
+        cur = con.cursor()
+        cur.execute(f"SELECT COUNT(*), COALESCE(SUM(net_amount), 0) FROM {T('sales_lines')} "
+                    f"WHERE channel = {PH} AND order_id = {PH}", [channel, order_id])
+        n, net = cur.fetchone()
+        if n:
+            cur.execute(f"DELETE FROM {T('sales_lines')} WHERE channel = {PH} AND order_id = {PH}",
+                        [channel, order_id])
+            cur.execute(
+                f"INSERT INTO {T('import_log')} (run_id, at, channel, source, rows_in, added, "
+                f"replaced, removed, skipped, net_delta, date_from, date_to) VALUES "
+                f"({', '.join([PH] * 12)})",
+                [uuid.uuid4().hex, _now(), channel, source[:200], 0, 0, 0, int(n), 0,
+                 -round(float(net), 2), "", ""])
+        con.commit()
+    finally:
+        con.close()
+    if n:
+        export_csv_if_local()
+    return int(n)
+
+
 def log_sync(channel: str, source: str, note: dict | None = None):
     """Record a sync attempt that imported nothing (e.g. a blocked API)."""
     con = db.connect()

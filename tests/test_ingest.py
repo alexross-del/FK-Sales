@@ -167,6 +167,70 @@ class UberVatColumnsTest(unittest.TestCase):
                          ("6C466", "2026-10-10", 2449.0, 489.69, 1959.31))
 
 
+class WooWebhookTest(unittest.TestCase):
+    """Signed deliveries from WooCommerce to /api/woo/webhook."""
+
+    def setUp(self):
+        _reset()
+        os.environ["WOO_WEBHOOK_SECRET"] = "test-webhook-secret"
+        import pos_devserver
+        self.srv = pos_devserver.serve(0)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/api/woo/webhook"
+
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close()
+
+    def post(self, body: bytes, sign=True, secret="test-webhook-secret", ctype="application/json"):
+        import base64, hashlib, hmac
+        h = {"Content-Type": ctype, "X-WC-Webhook-Topic": "order.updated"}
+        if sign:
+            h["X-WC-Webhook-Signature"] = base64.b64encode(
+                hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+        r = urllib.request.Request(self.url, data=body, headers=h, method="POST")
+        try:
+            resp = urllib.request.urlopen(r)
+        except urllib.error.HTTPError as e:
+            resp = e
+        code = resp.status if hasattr(resp, "status") else resp.code
+        return code, json.loads(resp.read())
+
+    def order(self, status="processing", oid=601, paid=True, method="Koko"):
+        return json.dumps({"id": oid, "status": status, "currency": "LKR",
+                           "date_paid": "2026-12-04T10:00:00" if paid else None,
+                           "date_created": "2026-12-04T09:58:00", "payment_method_title": method,
+                           "line_items": [{"name": "Shampoo", "sku": "FK-SHP-LR-03", "quantity": 2,
+                                           "subtotal": "4000", "total": "4000",
+                                           "total_tax": "0"}]}).encode()
+
+    def test_ping_accepted_without_signature(self):
+        self.assertEqual(self.post(b"webhook_id=12", sign=False,
+                                   ctype="application/x-www-form-urlencoded")[0], 200)
+
+    def test_unsigned_or_wrong_signature_refused(self):
+        self.assertEqual(self.post(self.order(), sign=False)[0], 401)
+        self.assertEqual(self.post(self.order(), secret="wrong")[0], 401)
+        self.assertEqual(db.fetch_sales(), [])
+
+    def test_paid_order_imported_once_with_fee(self):
+        salesdb.set_setting("payment_fees", {"Koko": 9})
+        st, d = self.post(self.order())
+        self.assertEqual((st, d["added"]), (200, 1))
+        st, d = self.post(self.order(status="completed"))     # later status change
+        self.assertEqual(d["skipped"], 1)
+        rows = db.fetch_sales()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["fees"], rows[0]["net_amount"]), (360, 3640))
+
+    def test_unpaid_ignored_and_cancelled_removed(self):
+        st, d = self.post(self.order(status="pending", paid=False))
+        self.assertEqual(d.get("ignored"), "not paid yet")
+        self.post(self.order())
+        st, d = self.post(self.order(status="refunded"))
+        self.assertEqual(d["removed"], 1)
+        self.assertEqual(db.fetch_sales(), [])
+
+
 class InvoiceTest(unittest.TestCase):
     def setUp(self):
         _reset()

@@ -174,10 +174,12 @@ def imports_page() -> str:
 <div class='grid2'>
 <div class='card'>
   <h2>Website (WooCommerce)</h2>
-  <p class='hint'>{'Pulls paid orders from the last 60 days.' if woo_ok else
-   'Not configured. Add <code>WOO_BASE_URL</code>, <code>WOO_CONSUMER_KEY</code> and '
-   '<code>WOO_CONSUMER_SECRET</code> in Vercel, then redeploy.'}
-  If the host&#39;s Cloudflare challenge is on, the sync is blocked and says so.</p>
+  <p class='hint'><b>Live orders:</b> {'the website sends each paid order here automatically '
+   '(webhook). Cancelled or refunded orders are removed.' if os.environ.get('WOO_WEBHOOK_SECRET')
+   else 'webhook not set up yet (WOO_WEBHOOK_SECRET).'}</p>
+  <p class='hint'><b>Sync button:</b> {'pulls paid orders from the last 60 days.' if woo_ok else
+   'not configured (WOO_BASE_URL, WOO_CONSUMER_KEY, WOO_CONSUMER_SECRET).'}
+   It is blocked while the website&#39;s Cloudflare challenge is on; the webhook is not.</p>
   <button class='btn primary' id='syncwoo' {'disabled' if not woo_ok else ''}>Sync website orders</button>
   <div id='woomsg' class='msg'></div>
 </div>

@@ -199,3 +199,58 @@ def sync_daraz() -> dict:
     record_unmapped("daraz", unmapped)
     return {**_result("API", "daraz", lines, unmapped, len(skipped), res),
             "orders": len(orders), "seconds": round(time.time() - t0, 1)}
+
+
+# ---------------------------------------------------------------------------
+# WooCommerce webhook (the website pushes orders to us; no Cloudflare involved)
+# ---------------------------------------------------------------------------
+WOO_DROP_STATUSES = ("cancelled", "refunded", "failed", "trash")
+
+
+def woo_webhook(headers, raw: bytes) -> tuple:
+    """Handle POST /api/woo/webhook. Returns (http_status, json_obj).
+
+    WooCommerce signs every delivery: X-WC-Webhook-Signature is
+    base64(HMAC-SHA256(secret, raw body)); unsigned or wrongly signed requests
+    are refused. When a webhook is first saved WooCommerce sends a ping
+    (form body "webhook_id=N") which only needs a 200.
+    """
+    import base64
+    import hashlib
+    import hmac
+    import json
+    secret = os.environ.get("WOO_WEBHOOK_SECRET", "")
+    if not secret:
+        return 503, {"ok": False, "error": "WOO_WEBHOOK_SECRET is not set"}
+    sig = headers.get("X-WC-Webhook-Signature") or ""
+    if not sig:
+        if re.fullmatch(rb"webhook_id=\d+", (raw or b"").strip()):
+            return 200, {"ok": True, "ping": True}
+        return 401, {"ok": False, "error": "missing signature"}
+    good = base64.b64encode(hmac.new(secret.encode(), raw, hashlib.sha256).digest()).decode()
+    if not hmac.compare_digest(sig.strip(), good):
+        return 401, {"ok": False, "error": "bad signature"}
+    try:
+        order = json.loads(raw)
+    except ValueError:
+        return 400, {"ok": False, "error": "body is not JSON"}
+    if not isinstance(order, dict) or not order.get("id"):
+        return 200, {"ok": True, "ignored": "not an order"}
+
+    import woocommerce
+    oid = str(order["id"])
+    status = (order.get("status") or "").lower()
+    if status in WOO_DROP_STATUSES:
+        n = salesdb.remove_order("woocommerce", oid, f"woocommerce webhook: order {oid} {status}")
+        return 200, {"ok": True, "order": oid, "status": status, "removed": n}
+    if status not in ("processing", "completed"):
+        return 200, {"ok": True, "order": oid, "status": status, "ignored": "not paid yet"}
+    lines, unmapped, unpaid = woocommerce.parse_orders([order], require_paid=True)
+    if not lines:
+        return 200, {"ok": True, "order": oid, "ignored": "no paid line items"}
+    res = salesdb.ingest(lines, source=f"woocommerce webhook: order {oid}")
+    record_unmapped("woocommerce", unmapped)
+    if res["changed"]:
+        salesdb.apply_payment_fees(salesdb.get_payment_fees())
+    return 200, {"ok": True, "order": oid, "added": res["added"],
+                 "replaced": res["replaced"], "skipped": res["skipped"]}
