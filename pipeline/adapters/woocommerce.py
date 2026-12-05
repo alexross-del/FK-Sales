@@ -64,7 +64,31 @@ CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 # ---------------------------------------------------------------------------
 # API
 # ---------------------------------------------------------------------------
-def _get(url, key, secret, attempts=5, extra_headers=None):
+def _ssl_context():
+    import ssl
+    return ssl.create_default_context()      # full certificate + hostname checks
+
+
+def _pinned_opener(origin_ip: str):
+    """urllib opener that connects to `origin_ip` (the web server itself, behind
+    Cloudflare) while still sending SNI/Host for the real hostname and verifying
+    the certificate against that hostname. Same as curl --resolve."""
+    import http.client
+    import socket
+
+    class PinnedHTTPS(http.client.HTTPSConnection):
+        def connect(self):
+            sock = socket.create_connection((origin_ip, self.port or 443), self.timeout)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+    class Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(PinnedHTTPS, req, context=_ssl_context())
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), Handler)
+
+
+def _get(url, key, secret, attempts=5, extra_headers=None, origin_ip=None):
     """GET with retry+backoff. Note: this host sits behind Cloudflare, which can
     serve a JS bot-challenge ('Just a moment…') that a script can't solve — that
     shows up as a 403. The real fix is a Cloudflare rule that lets the REST API
@@ -80,7 +104,8 @@ def _get(url, key, secret, attempts=5, extra_headers=None):
         for hk, hv in (extra_headers or {}).items():
             req.add_header(hk, hv)
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            opener = _pinned_opener(origin_ip) if origin_ip else urllib.request.build_opener()
+            with opener.open(req, timeout=60) as resp:
                 return json.loads(resp.read().decode()), resp.headers
         except urllib.error.HTTPError as e:
             last = e
@@ -124,7 +149,8 @@ def fetch_orders(cfg):
         url = f"{base}/wp-json/wc/v3/orders?" + urllib.parse.urlencode(params)
         batch, headers = _get(url, cfg["consumer_key"], cfg["consumer_secret"],
                               attempts=int(cfg.get("attempts", 5)),
-                              extra_headers=cfg.get("extra_headers"))
+                              extra_headers=cfg.get("extra_headers"),
+                              origin_ip=cfg.get("origin_ip"))
         if not batch:
             break
         orders.extend(batch)
@@ -260,7 +286,8 @@ def _write_unmapped(items):
 
 def env_config():
     """Hosted config from env vars: WOO_BASE_URL, WOO_CONSUMER_KEY,
-    WOO_CONSUMER_SECRET, optional WOO_EXTRA_HEADERS (JSON) and WOO_DAYS_BACK."""
+    WOO_CONSUMER_SECRET, optional WOO_EXTRA_HEADERS (JSON), WOO_DAYS_BACK and
+    WOO_ORIGIN_IP (connect to the web server directly, bypassing Cloudflare)."""
     base = os.environ.get("WOO_BASE_URL", "").strip()
     key = os.environ.get("WOO_CONSUMER_KEY", "").strip()
     secret = os.environ.get("WOO_CONSUMER_SECRET", "").strip()
@@ -269,7 +296,12 @@ def env_config():
     extra = {}
     if os.environ.get("WOO_EXTRA_HEADERS", "").strip():
         extra = json.loads(os.environ["WOO_EXTRA_HEADERS"])
+    origin = os.environ.get("WOO_ORIGIN_IP", "").strip() or None
+    if origin:
+        import ipaddress
+        ipaddress.ip_address(origin)          # refuse anything that is not an IP
     return {"base_url": base, "consumer_key": key, "consumer_secret": secret,
+            "origin_ip": origin,
             "statuses": ["completed", "processing"], "extra_headers": extra,
             "days_back": int(os.environ.get("WOO_DAYS_BACK", "60") or 60)}
 

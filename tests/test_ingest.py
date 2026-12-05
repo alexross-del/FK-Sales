@@ -231,6 +231,74 @@ class WooWebhookTest(unittest.TestCase):
         self.assertEqual(db.fetch_sales(), [])
 
 
+class WooOriginIpTest(unittest.TestCase):
+    """WOO_ORIGIN_IP: connect to a given IP but verify TLS for the real hostname."""
+
+    @classmethod
+    def setUpClass(cls):
+        import shutil, ssl, subprocess, http.server
+        if not shutil.which("openssl"):
+            raise unittest.SkipTest("openssl not available")
+        d = tempfile.mkdtemp()
+        cls.ca = os.path.join(d, "ca.pem")
+        run = lambda *a: subprocess.run(a, check=True, capture_output=True, cwd=d)
+        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+            "-keyout", "ca.key", "-out", "ca.pem", "-subj", "/CN=FK test CA",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-keyout", "srv.key",
+            "-out", "srv.csr", "-subj", "/CN=shop.fk.test")
+        with open(os.path.join(d, "ext.cnf"), "w") as fh:
+            fh.write("subjectAltName=DNS:shop.fk.test\n")
+        run("openssl", "x509", "-req", "-in", "srv.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+            "-CAcreateserial", "-out", "srv.pem", "-days", "2", "-extfile", "ext.cnf")
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = json.dumps([{"host": self.headers.get("Host"),
+                                    "auth": self.headers.get("Authorization", "")[:6]}]).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(os.path.join(d, "srv.pem"), os.path.join(d, "srv.key"))
+        cls.srv.socket = ctx.wrap_socket(cls.srv.socket, server_side=True)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.port = cls.srv.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown(); cls.srv.server_close()
+
+    def setUp(self):
+        import ssl
+        import woocommerce
+        self.wc = woocommerce
+        self._orig = woocommerce._ssl_context
+        woocommerce._ssl_context = lambda: ssl.create_default_context(cafile=self.ca)
+
+    def tearDown(self):
+        self.wc._ssl_context = self._orig
+
+    def test_connects_to_ip_with_real_hostname(self):
+        data, _ = self.wc._get(f"https://shop.fk.test:{self.port}/wp-json/wc/v3/orders",
+                               "ck", "cs", attempts=1, origin_ip="127.0.0.1")
+        self.assertEqual(data[0]["host"], f"shop.fk.test:{self.port}")
+        self.assertEqual(data[0]["auth"], "Basic ")
+
+    def test_wrong_hostname_certificate_refused(self):
+        with self.assertRaises(Exception):
+            self.wc._get(f"https://other.fk.test:{self.port}/x", "ck", "cs", attempts=1,
+                         origin_ip="127.0.0.1")
+
+
 class InvoiceTest(unittest.TestCase):
     def setUp(self):
         _reset()

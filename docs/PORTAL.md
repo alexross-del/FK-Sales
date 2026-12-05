@@ -27,8 +27,14 @@ skip); Odel and rows without an order ID by full row (date, item, outlet, qty, g
 
 ## Syncs
 
-* WooCommerce: set `WOO_BASE_URL`, `WOO_CONSUMER_KEY`, `WOO_CONSUMER_SECRET` in Vercel.
-  While the host's Cloudflare challenge is on, the sync fails with that message.
+* WooCommerce webhook (live orders): WooCommerce > Settings > Advanced > Webhooks, topic
+  "Order updated", delivery URL `/api/woo/webhook`, secret = `WOO_WEBHOOK_SECRET`.
+  Signed deliveries only; cancelled, refunded or failed orders are removed.
+* WooCommerce pull (Sync button + daily Vercel Cron at 00:30 UTC / 06:00 Colombo, last
+  14 days): `WOO_BASE_URL`, `WOO_CONSUMER_KEY`, `WOO_CONSUMER_SECRET`, and
+  `WOO_ORIGIN_IP` (the HostGator server, 50.6.160.72) so it bypasses Cloudflare while
+  still verifying the forestkindbody.com certificate. If HostGator moves the site the
+  sync reports the address as unreachable; update `WOO_ORIGIN_IP`.
 * Daraz: set `DARAZ_APP_KEY`, `DARAZ_APP_SECRET`, redeploy, then use the authorisation
   link on the Imports page and paste the code back. Tokens are kept in the database.
 

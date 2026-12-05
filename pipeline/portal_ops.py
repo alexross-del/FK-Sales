@@ -179,7 +179,10 @@ def imports_page() -> str:
    else 'webhook not set up yet (WOO_WEBHOOK_SECRET).'}</p>
   <p class='hint'><b>Sync button:</b> {'pulls paid orders from the last 60 days.' if woo_ok else
    'not configured (WOO_BASE_URL, WOO_CONSUMER_KEY, WOO_CONSUMER_SECRET).'}
-   It is blocked while the website&#39;s Cloudflare challenge is on; the webhook is not.</p>
+   {'It connects to the website&#39;s server directly, so Cloudflare does not block it, '
+    'and also runs automatically every day at 06:00 (Colombo) for the last 14 days.'
+    if os.environ.get('WOO_ORIGIN_IP') else
+    'It is blocked while the website&#39;s Cloudflare challenge is on; the webhook is not.'}</p>
   <button class='btn primary' id='syncwoo' {'disabled' if not woo_ok else ''}>Sync website orders</button>
   <div id='woomsg' class='msg'></div>
 </div>

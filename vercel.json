@@ -14,5 +14,11 @@
   ],
   "regions": [
     "sin1"
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/woo-sync",
+      "schedule": "30 0 * * *"
+    }
   ]
 }

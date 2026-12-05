@@ -65,6 +65,21 @@ def handle(method: str, path: str, headers: dict, read_body) -> tuple:
     if path == "/api" and method == "GET":
         return 200, {"ok": True, "service": "fk-sales-portal",
                      "endpoints": sorted(list(ROUTES) + ["/api/woo/webhook"])}
+    if path == "/api/cron/woo-sync":
+        # Vercel Cron: GET with "Authorization: Bearer $CRON_SECRET"
+        secret = os.environ.get("CRON_SECRET", "")
+        got = (headers.get("Authorization") or "").removeprefix("Bearer ").strip()
+        if not secret or not hmac.compare_digest(got, secret):
+            return 401, {"ok": False, "error": "unauthorised"}
+        import imports
+        try:
+            r = imports.sync_woocommerce(days=14, source="daily sync")
+            return 200, {k: r[k] for k in ("ok", "orders", "added", "replaced", "skipped")}
+        except imports.ImportError_ as e:
+            return 200, {"ok": False, "error": str(e)}
+        except Exception:
+            traceback.print_exc()
+            return 503, {"ok": False, "error": "temporary server error"}
     if path == "/api/woo/webhook":
         if method != "POST":
             return 405, {"ok": False, "error": "method not allowed"}

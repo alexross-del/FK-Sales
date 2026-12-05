@@ -107,13 +107,15 @@ def commit_upload(name: str, data: bytes) -> dict:
 # ---------------------------------------------------------------------------
 # API syncs
 # ---------------------------------------------------------------------------
-def sync_woocommerce() -> dict:
+def sync_woocommerce(days: int | None = None, source: str = "API sync") -> dict:
     import woocommerce
     cfg = woocommerce.env_config()
     if not cfg:
         raise ImportError_("WooCommerce is not configured. Add WOO_BASE_URL, WOO_CONSUMER_KEY "
                            "and WOO_CONSUMER_SECRET in Vercel (Settings > Environment "
                            "Variables), then redeploy.")
+    if days:
+        cfg["days_back"] = int(days)
     after = datetime.now(timezone.utc) - timedelta(days=int(cfg["days_back"]))
     cfg["after"] = after.strftime("%Y-%m-%dT%H:%M:%S")
     cfg["attempts"] = 2
@@ -127,13 +129,18 @@ def sync_woocommerce() -> dict:
                            "test that, update an order in WooCommerce.") from None
     except Exception as e:
         code = getattr(e, "code", None)
+        if code is None and cfg.get("origin_ip"):
+            salesdb.log_sync("woocommerce", "API sync FAILED: server address unreachable")
+            raise ImportError_(f"Could not reach the website's server at {cfg['origin_ip']} "
+                               f"({type(e).__name__}). HostGator may have moved the site; "
+                               f"update WOO_ORIGIN_IP. The webhook is unaffected.") from None
         msg = {401: "the API key was rejected (check WOO_CONSUMER_KEY / SECRET)",
                403: "access forbidden (403); probably the hosting firewall",
                404: "the REST API was not found (check WOO_BASE_URL)"}.get(code, str(e))
         salesdb.log_sync("woocommerce", f"API sync FAILED: {str(code or type(e).__name__)}")
         raise ImportError_(f"WooCommerce sync failed: {msg}") from None
     lines, unmapped, unpaid = woocommerce.parse_orders(orders, require_paid=True)
-    res = salesdb.ingest(lines, source=f"woocommerce API ({len(orders)} orders, "
+    res = salesdb.ingest(lines, source=f"woocommerce {source} ({len(orders)} orders, "
                                        f"last {cfg['days_back']} days)")
     record_unmapped("woocommerce", unmapped)
     salesdb.apply_payment_fees(salesdb.get_payment_fees())
