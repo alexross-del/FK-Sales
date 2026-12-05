@@ -57,9 +57,12 @@ def _env_config():
     secret = os.environ.get("DARAZ_APP_SECRET", "").strip()
     if not (key and secret):
         return None
+    host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+    redirect = os.environ.get("DARAZ_REDIRECT_URI", "").strip() or (
+        f"https://{host}/daraz/callback" if host else "https://localhost")
     cfg = {"base_url": os.environ.get("DARAZ_BASE_URL", "https://api.daraz.lk/rest"),
-           "auth_base": "https://api.daraz.lk", "app_key": key, "app_secret": secret,
-           "redirect_uri": os.environ.get("DARAZ_REDIRECT_URI", "https://localhost"),
+           "auth_base": os.environ.get("DARAZ_AUTH_BASE", "https://api.daraz.com"),
+           "app_key": key, "app_secret": secret, "redirect_uri": redirect,
            "tz_offset": "+05:30", "require_valid": True,
            "days_back": int(os.environ.get("DARAZ_DAYS_BACK", "30") or 30)}
     return cfg
@@ -97,7 +100,7 @@ def _sign(secret, api_path, params):
     return hmac.new(secret.encode(), base.encode(), hashlib.sha256).hexdigest().upper()
 
 
-def _call(cfg, api_path, biz_params=None, protected=True):
+def _call(cfg, api_path, biz_params=None, protected=True, base_url=None):
     """Signed GET against the Daraz gateway. Returns the parsed JSON `data`
     (or raises RuntimeError with the Daraz error code/message)."""
     params = {
@@ -110,7 +113,7 @@ def _call(cfg, api_path, biz_params=None, protected=True):
     params.update({k: v for k, v in (biz_params or {}).items() if v is not None})
     params["sign"] = _sign(cfg["app_secret"], api_path, params)
 
-    url = cfg["base_url"].rstrip("/") + api_path + "?" + urllib.parse.urlencode(params)
+    url = (base_url or cfg["base_url"]).rstrip("/") + api_path + "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url)
     req.add_header("User-Agent", _UA)
     with urllib.request.urlopen(req, timeout=60) as resp:
@@ -124,15 +127,40 @@ def _call(cfg, api_path, biz_params=None, protected=True):
 # ---------------------------------------------------------------------------
 # OAuth token exchange / refresh (used by daraz_auth.py and auto-refresh)
 # ---------------------------------------------------------------------------
+def _auth_bases(cfg):
+    """Token calls go to the global auth gateway (api.daraz.com/rest); the
+    country gateway is tried as a fallback."""
+    bases = []
+    for b in (cfg.get("auth_base", "https://api.daraz.com").rstrip("/") + "/rest",
+              cfg["base_url"]):
+        if b.rstrip("/") not in [x.rstrip("/") for x in bases]:
+            bases.append(b)
+    return bases
+
+
+def _auth_call(cfg, api_path, params):
+    err = None
+    for base in _auth_bases(cfg):
+        try:
+            body = _call(cfg, api_path, params, protected=False, base_url=base)
+            if body.get("access_token"):
+                return body
+            err = RuntimeError(f"Daraz {api_path} returned no access token "
+                               f"(code={body.get('code')} msg={body.get('message')})")
+        except Exception as e:      # noqa: BLE001 - try the next gateway
+            err = e
+    raise err
+
+
 def exchange_code(cfg, code):
-    body = _call(cfg, "/auth/token/create", {"code": code}, protected=False)
+    body = _auth_call(cfg, "/auth/token/create", {"code": code})
     _store_tokens(cfg, body)
     return body
 
 
 def refresh_token(cfg):
-    body = _call(cfg, "/auth/token/refresh",
-                 {"refresh_token": cfg.get("refresh_token", "")}, protected=False)
+    body = _auth_call(cfg, "/auth/token/refresh",
+                      {"refresh_token": cfg.get("refresh_token", "")})
     _store_tokens(cfg, body)
     return body
 
@@ -163,7 +191,7 @@ def _created_after(cfg):
     sign = 1 if tz[0] == "+" else -1
     hh, mm = int(tz[1:3]), int(tz[4:6])
     off = timezone(sign * timedelta(hours=hh, minutes=mm))
-    return (datetime.now(off) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S%z")
+    return (datetime.now(off) - timedelta(days=days)).replace(microsecond=0).isoformat()
 
 
 def fetch_orders(cfg):

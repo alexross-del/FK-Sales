@@ -139,9 +139,11 @@ def imports_page() -> str:
         dz_html = ("<p class='hint'>Not configured. Add <code>DARAZ_APP_KEY</code> and "
                    "<code>DARAZ_APP_SECRET</code> in Vercel, then redeploy.</p>")
     elif not dz["authorised"]:
-        dz_html = (f"<p class='hint'>Configured but not authorised. <a href='{_E(dz['auth_url'])}' "
-                   f"target='_blank' rel='noopener'>Open the Daraz authorisation page</a>, "
-                   f"approve, then paste the code (or the whole address it sends you to).</p>"
+        dz_html = (f"<p class='hint'>Configured but not authorised. <a href='{_E(dz['auth_url'])}'>"
+                   f"Open the Daraz authorisation page</a> and approve with the seller login; "
+                   f"Daraz then sends you back here automatically. The app's callback URL "
+                   f"must be <code>{_E(dz['redirect_uri'])}</code>. If it lands somewhere "
+                   f"else, paste the code (or the whole address) below.</p>"
                    f"<div class='row'><input id='dzcode' placeholder='code' style='width:260px'>"
                    f"<button class='btn' id='dzsave'>Save code</button></div>")
     else:

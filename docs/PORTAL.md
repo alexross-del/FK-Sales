@@ -35,19 +35,8 @@ skip); Odel and rows without an order ID by full row (date, item, outlet, qty, g
   `WOO_ORIGIN_IP` (the HostGator server, 50.6.160.72) so it bypasses Cloudflare while
   still verifying the forestkindbody.com certificate. If HostGator moves the site the
   sync reports the address as unreachable; update `WOO_ORIGIN_IP`.
-* Daraz: set `DARAZ_APP_KEY`, `DARAZ_APP_SECRET`, redeploy, then use the authorisation
-  link on the Imports page and paste the code back. Tokens are kept in the database.
-
-## Invoicing
-
-The counter and ledger live in the database. Issuing locks the counter row, writes
-the ledger row and advances the counter in one transaction, so the hosted page and
-the laptop console (which uses the database whenever `.env` has `DATABASE_URL`)
-never issue the same number. Next numbers can only be set above the last issued.
-Issued invoices can be downloaded again as PDF from `/invoices`.
-
-## Local console
-
-`py pipeline/console.py` loads `.env`. With `DATABASE_URL` set it reads and writes
-the shared database and keeps `output/sales_lines.csv` refreshed as an export for
-`report.py`; without it, everything stays on the local CSV as before.
+* Daraz: register a seller app at open.daraz.com with callback URL
+  `https://fk-sales-eep2.vercel.app/daraz/callback` (`DARAZ_REDIRECT_URI`), set
+  `DARAZ_APP_KEY` and `DARAZ_APP_SECRET` in Vercel and redeploy. On Imports, open the
+  authorisation link and approve with the seller login; Daraz returns to the callback,
+  which stores the tokens in the database. They refresh automatically.

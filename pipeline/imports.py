@@ -156,7 +156,7 @@ def daraz_auth_url() -> str | None:
         return None
     q = urllib.parse.urlencode({"response_type": "code", "force_auth": "true",
                                 "redirect_uri": cfg["redirect_uri"], "client_id": cfg["app_key"]})
-    return f"{cfg.get('auth_base', 'https://api.daraz.lk')}/oauth/authorize?{q}"
+    return f"{cfg.get('auth_base', 'https://api.daraz.com').rstrip('/')}/oauth/authorize?{q}"
 
 
 def daraz_status() -> dict:
@@ -165,7 +165,7 @@ def daraz_status() -> dict:
     if not cfg:
         return {"configured": False, "authorised": False}
     return {"configured": True, "authorised": bool(cfg.get("refresh_token")),
-            "auth_url": daraz_auth_url()}
+            "auth_url": daraz_auth_url(), "redirect_uri": cfg.get("redirect_uri", "")}
 
 
 def daraz_exchange_code(code: str) -> dict:

@@ -458,3 +458,70 @@ class PortalOpsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DarazAuthTest(unittest.TestCase):
+    """Hosted Daraz authorisation: callback page, token gateway fallback."""
+
+    def setUp(self):
+        _reset()
+        os.environ.update(DARAZ_APP_KEY="k123", DARAZ_APP_SECRET="s456",
+                          VERCEL_PROJECT_PRODUCTION_URL="fk.example.app",
+                          FK_PORTAL_PASSWORD="correct-horse-battery",
+                          FK_ADMIN_TOKEN="admintoken123")
+        os.environ.pop("DARAZ_REDIRECT_URI", None)
+        import daraz
+        self.daraz = daraz
+        self._orig = daraz._call
+
+    def tearDown(self):
+        self.daraz._call = self._orig
+        for k in ("DARAZ_APP_KEY", "DARAZ_APP_SECRET", "VERCEL_PROJECT_PRODUCTION_URL"):
+            os.environ.pop(k, None)
+
+    def test_config_and_auth_url(self):
+        import imports
+        st = imports.daraz_status()
+        self.assertEqual(st["redirect_uri"], "https://fk.example.app/daraz/callback")
+        self.assertTrue(st["auth_url"].startswith("https://api.daraz.com/oauth/authorize?"))
+        self.assertIn("client_id=k123", st["auth_url"])
+        self.assertFalse(st["authorised"])
+
+    def test_created_after_is_iso_with_colon(self):
+        s = self.daraz._created_after({"days_back": 30, "tz_offset": "+05:30"})
+        self.assertRegex(s, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+05:30$")
+
+    def test_exchange_falls_back_to_country_gateway(self):
+        seen = []
+
+        def fake(cfg, path, params=None, protected=True, base_url=None):
+            seen.append(base_url)
+            if "daraz.com" in base_url:
+                raise RuntimeError("code=InvalidApiPath")
+            return {"code": "0", "access_token": "AT", "refresh_token": "RT",
+                    "expires_in": 3600}
+        self.daraz._call = fake
+        import imports
+        self.assertEqual(imports.daraz_exchange_code("https://x/cb?code=abc_123"), {"ok": True})
+        self.assertEqual(seen, ["https://api.daraz.com/rest", "https://api.daraz.lk/rest"])
+        self.assertTrue(imports.daraz_status()["authorised"])
+        self.assertEqual(salesdb.get_setting("daraz_tokens")["refresh_token"], "RT")
+
+    def test_callback_route(self):
+        import pos_http
+        import portal
+
+        def call(path, query, cookie):
+            h = {"Cookie": "fk_session=" + portal.make_cookie()} if cookie else {}
+            return pos_http._portal("GET", path, query, h, lambda n: b"")
+        st, hdrs, _ = call("/daraz/callback", {"code": "0_123abc"}, False)
+        self.assertEqual(st, 303)
+        self.assertEqual(dict(hdrs)["Location"],
+                         "/login?next=%2Fdaraz%2Fcallback%3Fcode%3D0_123abc")
+        self.daraz._call = lambda *a, **k: {"code": "0", "access_token": "AT",
+                                            "refresh_token": "RT", "expires_in": 3600}
+        st, _, page = call("/daraz/callback", {"code": "0_123abc"}, True)
+        self.assertEqual(st, 200, page)
+        self.assertIn("Daraz connected", page, page)
+        st, _, page = call("/daraz/callback", {"code": "<bad>"}, True)
+        self.assertEqual(st, 400)

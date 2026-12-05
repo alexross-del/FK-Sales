@@ -15,6 +15,7 @@ Request bodies are never logged (they are sales data).
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import os
 import re
@@ -173,6 +174,24 @@ def _portal(method, path, query, headers, read_body):
                                          "<p>That invoice has no stored details.</p></div>")
         return 200, [("Content-Disposition", f'attachment; filename="{fkb}.pdf"')], \
             Raw(pdf, "application/pdf")
+    if path == "/daraz/callback" and method == "GET":
+        code = query.get("code", "")
+        if not portal.session_from(headers):
+            import urllib.parse
+            nxt = "/daraz/callback?" + urllib.parse.urlencode({"code": code})
+            return 303, [("Location", "/login?" + urllib.parse.urlencode({"next": nxt}))], None
+        import imports
+        try:
+            imports.daraz_exchange_code(code)
+            msg, ok = "Daraz is authorised. You can now use Sync Daraz orders.", True
+        except imports.ImportError_ as e:
+            msg, ok = str(e), False
+        except Exception:
+            traceback.print_exc()
+            msg, ok = "Temporary server error; try the authorisation link again.", False
+        return (200 if ok else 400), [], portal._page(
+            "Daraz", f"<div class='box'><h1>{'Daraz connected' if ok else 'Daraz not connected'}"
+            f"</h1><p>{html.escape(msg)}</p><p><a href='/imports'>Back to Imports</a></p></div>")
     if path in ("/", "/tills", "/imports", "/invoices") and method == "GET":
         if not portal.session_from(headers):
             loc = "/login" + ("" if path == "/" else "?next=" + path)
