@@ -525,3 +525,18 @@ class DarazAuthTest(unittest.TestCase):
         self.assertIn("Daraz connected", page, page)
         st, _, page = call("/daraz/callback", {"code": "<bad>"}, True)
         self.assertEqual(st, 400)
+
+
+class TabIconTest(unittest.TestCase):
+    def test_icons_served_without_login_and_title_constant(self):
+        import pos_http
+        import portal
+        for path, ctype in (("/favicon.ico", "image/x-icon"), ("/favicon.svg", "image/svg+xml"),
+                            ("/apple-touch-icon.png", "image/png")):
+            st, _, raw = pos_http._portal("GET", path, {}, {}, lambda n: b"")
+            self.assertEqual((st, raw.ctype), (200, ctype))
+            self.assertGreater(len(raw.data), 100)
+            self.assertIn("max-age", raw.cache)
+        page = portal._page("Anything", "<p>x</p>")
+        self.assertIn("<title>FK Sales</title>", page)
+        self.assertIn("/favicon.svg", page)

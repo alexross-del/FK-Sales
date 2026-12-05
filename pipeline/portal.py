@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import html
+import re
 import os
 import time
 import urllib.parse
@@ -169,12 +170,19 @@ _THEME_JS = ("<script>try{var t=localStorage.getItem('fk-theme');"
              "catch(e){}</script>")
 
 
+# One tab title for every portal page, and the tab icon (served by pos_http.py).
+TAB_TITLE = "FK Sales"
+ICON_LINKS = ("<link rel='icon' href='/favicon.svg' type='image/svg+xml'>"
+              "<link rel='icon' href='/favicon.ico' sizes='16x16 32x32 48x48'>"
+              "<link rel='apple-touch-icon' href='/apple-touch-icon.png'>")
+
+
 def _page(title: str, body: str, refresh_s: int = 0) -> str:
     import build_dashboard   # single source of the ForestKind fonts + colour tokens
     meta = f"<meta http-equiv='refresh' content='{int(refresh_s)}'>" if refresh_s else ""
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>{meta}"
-            f"<title>{html.escape(title)}</title>{_THEME_JS}{build_dashboard.BRAND_HEAD}"
+            f"<title>{TAB_TITLE}</title>{ICON_LINKS}{_THEME_JS}{build_dashboard.BRAND_HEAD}"
             f"<style>{build_dashboard.BRAND_TOKENS}{_STYLE}</style></head>"
             f"<body>{body}</body></html>")
 
@@ -236,7 +244,9 @@ def topnav(active: str, eyebrow: str) -> str:
 def dashboard_page(period: str | None = None) -> str:
     import build_dashboard   # imported lazily: large module, only needed here
     data = build_dashboard.aggregate(period, db.fetch_sales())
-    return build_dashboard.render_html(data, NAV)
+    page = build_dashboard.render_html(data, NAV)
+    return re.sub(r"<title>.*?</title>", f"<title>{TAB_TITLE}</title>{ICON_LINKS}", page,
+                  count=1, flags=re.S)
 
 
 def _ago(ts: str | None, now: datetime) -> str:

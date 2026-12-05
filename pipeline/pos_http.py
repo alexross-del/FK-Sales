@@ -142,8 +142,10 @@ _HTML_HEADERS = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control",
 
 def _portal(method, path, query, headers, read_body):
     """Browser pages. Returns (status, extra_headers, html_or_None)."""
-    if path == "/favicon.ico":
-        return 204, [], None
+    if path in ICONS:
+        fname, ctype = ICONS[path]
+        with open(os.path.join(HERE, "assets", fname), "rb") as fh:
+            return 200, [], Raw(fh.read(), ctype, cache="public, max-age=86400")
     if path not in ("/login", "/logout") and portal.session_from(headers):
         try:
             db.ensure_schema()   # new tables appear without a manual migration
@@ -216,9 +218,15 @@ def _portal(method, path, query, headers, read_body):
 
 
 class Raw:
-    """A non-HTML response body from _portal (JSON, PDF)."""
-    def __init__(self, data: bytes, ctype: str):
-        self.data, self.ctype = data, ctype
+    """A non-HTML response body from _portal (JSON, PDF, icons)."""
+    def __init__(self, data: bytes, ctype: str, cache: str = "no-store"):
+        self.data, self.ctype, self.cache = data, ctype, cache
+
+
+# browser tab icons, served without login (pipeline/assets/)
+ICONS = {"/favicon.ico": ("favicon.ico", "image/x-icon"),
+         "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+         "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png")}
 
 
 MAX_UPLOAD = 4 * 1024 * 1024 + 4096
@@ -286,7 +294,7 @@ def app(environ, start_response):
         status, extra, page = _portal(method, clean, q, headers, read_body)
         if isinstance(page, Raw):
             data = page.data
-            hdrs = [("Content-Type", page.ctype), ("Cache-Control", "no-store"),
+            hdrs = [("Content-Type", page.ctype), ("Cache-Control", page.cache),
                     ("X-Content-Type-Options", "nosniff")] + extra
         else:
             data = (page or "").encode("utf-8")
