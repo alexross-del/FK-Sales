@@ -122,7 +122,9 @@ def sync_woocommerce() -> dict:
         orders = woocommerce.fetch_orders(cfg)
     except RuntimeError as e:          # Cloudflare challenge is raised as RuntimeError
         salesdb.log_sync("woocommerce", "API sync FAILED: Cloudflare challenge")
-        raise ImportError_(f"The website blocked the request: {e}") from None
+        raise ImportError_("Cloudflare on the website blocked this pull, as expected while its "
+                           "challenge is on. New orders still arrive through the webhook; to "
+                           "test that, update an order in WooCommerce.") from None
     except Exception as e:
         code = getattr(e, "code", None)
         msg = {401: "the API key was rejected (check WOO_CONSUMER_KEY / SECRET)",

@@ -92,9 +92,8 @@ def _get(url, key, secret, attempts=5, extra_headers=None):
                 pass
             if e.code == 403 and ("cloudflare" in server or b"Just a moment" in body):
                 raise RuntimeError(
-                    "blocked by Cloudflare bot-challenge (not a WooCommerce/auth "
-                    "problem). Add a Cloudflare rule to let /wp-json/wc/ through — "
-                    "see README 'WooCommerce API blocked by Cloudflare'.")
+                    "blocked by the Cloudflare bot challenge (not a WooCommerce or key "
+                    "problem). See README 'WooCommerce API blocked by Cloudflare'.")
             if e.code in _RETRY_CODES and i < attempts - 1:
                 wait = 2 * (2 ** i)  # 2, 4, 8, 16s
                 print(f"[woocommerce] HTTP {e.code}; retry {i+1}/{attempts-1} in {wait}s")
