@@ -208,23 +208,18 @@ def login_page(error: str = "", next_path: str = "/") -> str:
 </form></div>""")
 
 
-def _nav_link(href, label, primary=False):
-    style = ("background:var(--accent);color:#fff;border:1px solid var(--accent)" if primary else
-             "background:var(--surface);color:var(--ink);border:1px solid var(--line)")
-    return (f'<a href="{href}" style="padding:7px 12px;border-radius:10px;{style};'
-            f'text-decoration:none;box-shadow:var(--shadow)">{label}</a>')
+# The dashboard (build_dashboard.py) has no portal CSS, so the header nav brings its own.
+NAV_CSS = """<style>
+.topnav{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.topnav .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.topnav form{margin:0}
+.topnav .btn{display:inline-block;padding:8px 14px;border-radius:10px;font:600 13px "DM Sans",
+  system-ui,sans-serif;cursor:pointer;text-decoration:none;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink)}
+.topnav .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.topnav a.brandlogo{text-decoration:none}
+</style>"""
 
-
-# floating buttons injected into the dashboard page
-NAV = ("""<div id="fk-nav" style="position:fixed;top:12px;right:16px;z-index:1000;display:flex;
- gap:8px;flex-wrap:wrap;justify-content:flex-end;font:600 12px 'DM Sans',system-ui,sans-serif">"""
-       + _nav_link("/", "Dashboard", True) + _nav_link("/imports", "Imports")
-       + _nav_link("/invoices", "Invoices")
-       + _nav_link("/tills", "Tills") +
-       """<form method="post" action="/logout" style="margin:0"><button type="submit"
- style="padding:7px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);
- color:var(--ink);font:inherit;cursor:pointer;box-shadow:var(--shadow)">Sign out</button></form>
-</div>""")
 
 PAGES = [("/", "Dashboard"), ("/imports", "Imports"), ("/invoices", "Invoices"),
          ("/tills", "Tills")]
@@ -244,7 +239,11 @@ def topnav(active: str, eyebrow: str) -> str:
 def dashboard_page(period: str | None = None) -> str:
     import build_dashboard   # imported lazily: large module, only needed here
     data = build_dashboard.aggregate(period, db.fetch_sales())
-    page = build_dashboard.render_html(data, NAV)
+    page = build_dashboard.render_html(data)
+    page = re.sub(r'<div class="brandlogo"[^>]*>forestkind<span class="pd">\.</span></div>\s*'
+                  r'<p class="eyebrow">Consolidated Sales</p>',
+                  lambda m: topnav("/", "Consolidated sales"), page, count=1)
+    page = page.replace("</head>", NAV_CSS + "</head>", 1)
     return re.sub(r"<title>.*?</title>", f"<title>{TAB_TITLE}</title>{ICON_LINKS}", page,
                   count=1, flags=re.S)
 
@@ -295,9 +294,10 @@ def tills_page() -> str:
     sales = _recent_pos_sales()
     srows = "".join(
         f"<tr><td>{html.escape(s['business_date'])}</td><td>{html.escape(s['terminal_id'])}</td>"
-        f"<td>{html.escape(s['sale_id'])}</td><td>{html.escape(s['status'])}"
+        f"<td><a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['sale_uid']))}'>"
+        f"{html.escape(s['sale_id'])}</a></td><td>{html.escape(s['status'])}"
         f"{' (voided)' if s['voided'] else ''}</td>"
-        f"<td class='r'>{s['total']:,.2f}</td>"
+        f"<td>{html.escape(s['payment'])}</td><td class='r'>{s['total']:,.2f}</td>"
         f"<td class='r'>{len(s['warnings'])}</td><td>{_ago(s['received_at'], now)}</td></tr>"
         for s in sales)
     local = now.astimezone(pos._tz(pos.DEFAULT_TZ)).strftime("%Y-%m-%d %H:%M")
@@ -316,13 +316,115 @@ def tills_page() -> str:
 </div>
 <div class='card'>
   <h2>Latest POS transactions</h2>
-  <p class='hint'>The 50 most recently received, newest first.</p>
+  <p class='hint'>The 50 most recently received, newest first. Click a sale to see what was
+  bought.</p>
   <div class='scroll'><table><tr><th>Business date</th><th>Till</th><th>Sale</th><th>Status</th>
-  <th class='r'>Total (LKR)</th><th class='r'>Warnings</th><th>Received</th></tr>
-  {srows or "<tr><td colspan='7'>None yet.</td></tr>"}</table></div>
+  <th>Payment</th><th class='r'>Total (LKR)</th><th class='r'>Warnings</th><th>Received</th></tr>
+  {srows or "<tr><td colspan='8'>None yet.</td></tr>"}</table></div>
 </div>
 </div>"""
     return _page("Tills", body, refresh_s=REFRESH_SECONDS)
+
+
+def _payment_label(pays) -> str:
+    methods = sorted({str(p.get("method") or "?") for p in pays or [] if p.get("amount")})
+    return " + ".join(methods) or "-"
+
+
+def _pos_sale(uid: str):
+    import json
+    con = db.connect()
+    try:
+        cur = con.cursor()
+        cur.execute(f"SELECT store_id, terminal_id, sale_id, receipt_no, status, original_sale_id, "
+                    f"original_uid, business_date, sale_time, employee, subtotal, discount_total, "
+                    f"promotion_total, tax_total, total, items, payments, warnings, voided, "
+                    f"void_reason, received_at, updated_at, sale_uid FROM {db.T('pos_sales')} "
+                    f"WHERE sale_uid = {db.PH}", [uid])
+        r = cur.fetchone()
+        if not r:
+            return None
+        keys = ("store_id terminal_id sale_id receipt_no status original_sale_id original_uid "
+                "business_date sale_time employee subtotal discount_total promotion_total "
+                "tax_total total items payments warnings voided void_reason received_at "
+                "updated_at sale_uid").split()
+        d = dict(zip(keys, r))
+        for k in ("items", "payments", "warnings"):
+            d[k] = json.loads(d[k] or "[]")
+        cur.execute(f"SELECT sale_uid, sale_id, status FROM {db.T('pos_sales')} "
+                    f"WHERE original_uid = {db.PH} ORDER BY received_at", [uid])
+        d["linked"] = [{"sale_uid": a, "sale_id": b, "status": c} for a, b, c in cur.fetchall()]
+        return d
+    finally:
+        con.close()
+
+
+def _qty(v) -> str:
+    try:
+        f = float(v)
+        return str(int(f)) if f == int(f) else f"{f:g}"
+    except (TypeError, ValueError):
+        return html.escape(str(v))
+
+
+def _money(v) -> str:
+    try:
+        return f"{float(v or 0):,.2f}"
+    except (TypeError, ValueError):
+        return html.escape(str(v))
+
+
+def sale_page(uid: str):
+    """One POS transaction: what was bought, how it was paid, and linked returns/voids."""
+    s = _pos_sale(uid)
+    if s is None:
+        return None
+    E = lambda v: html.escape(str(v if v is not None else ""))  # noqa: E731
+    now = datetime.now(timezone.utc)
+    items = "".join(
+        f"<tr><td>{E(i.get('sku') or '-')}</td><td>{E(i.get('name'))}</td>"
+        f"<td class='r'>{_qty(i.get('qty'))}</td><td class='r'>{_money(i.get('unit_price'))}</td>"
+        f"<td class='r'>{_money(i.get('discount'))}</td>"
+        f"<td class='r'>{_money(i.get('line_total'))}</td></tr>" for i in s["items"])
+    pays = "".join(f"<tr><td>{E(p.get('method'))}</td><td class='r'>{_money(p.get('amount'))}"
+                   f"</td></tr>" for p in s["payments"])
+    status = E(s["status"]) + (" <span class='pill off'>Voided</span>" if s["voided"] else "")
+    facts = [("Store", s["store_id"]), ("Till", s["terminal_id"]), ("Sale", s["sale_id"]),
+             ("Receipt", s["receipt_no"] or "-"), ("Business date", s["business_date"]),
+             ("Time", (s["sale_time"] or "").replace("T", " ")[:19]),
+             ("Staff", s["employee"] or "-")]
+    fact_html = "".join(f"<tr><th>{k}</th><td>{E(v)}</td></tr>" for k, v in facts)
+    fact_html += f"<tr><th>Status</th><td>{status}</td></tr>"
+    if s["original_uid"]:
+        fact_html += (f"<tr><th>Original sale</th><td><a href='/tills/sale?uid="
+                      f"{E(urllib.parse.quote(s['original_uid']))}'>{E(s['original_sale_id'])}"
+                      f"</a></td></tr>")
+    for l in s["linked"]:
+        fact_html += (f"<tr><th>{E(l['status'])}</th><td><a href='/tills/sale?uid="
+                      f"{E(urllib.parse.quote(l['sale_uid']))}'>{E(l['sale_id'])}</a></td></tr>")
+    if s["void_reason"]:
+        fact_html += f"<tr><th>Void reason</th><td>{E(s['void_reason'])}</td></tr>"
+    totals = [("Items", sum(float(i.get("line_total") or 0) for i in s["items"])),
+              ("Discount", s["discount_total"]), ("Promotion", s["promotion_total"]),
+              ("Total (incl. VAT)", s["total"]), ("of which VAT", s["tax_total"])]
+    tot_html = "".join(f"<tr><td>{k}</td><td class='r'>{_money(v)}</td></tr>" for k, v in totals)
+    warn = "".join(f"<li>{E(w)}</li>" for w in s["warnings"])
+    body = f"""<div class='wrap'>
+{topnav('/tills', 'Till status')}
+<p class='lead'><a href='/tills'>&larr; Back to Tills</a></p>
+<h1>Sale {E(s['sale_id'])}</h1>
+<p class='lead'>Received {_ago(s['received_at'], now)}. Amounts in LKR, VAT inclusive.</p>
+<div class='card'><h2>Items</h2><div class='scroll'><table><tr><th>SKU</th><th>Product</th>
+<th class='r'>Qty</th><th class='r'>Unit price</th><th class='r'>Discount</th>
+<th class='r'>Line total</th></tr>{items or "<tr><td colspan='6'>No items.</td></tr>"}
+</table></div></div>
+<div class='card'><h2>Payment</h2><div class='scroll'><table><tr><th>Method</th>
+<th class='r'>Amount</th></tr>{pays or "<tr><td colspan='2'>No payments sent.</td></tr>"}
+</table></div><div class='scroll' style='margin-top:12px'><table>{tot_html}</table></div></div>
+<div class='card'><h2>Details</h2><div class='scroll'><table>{fact_html}</table></div>
+{f"<h2 style='margin-top:16px'>Warnings</h2><ul>{warn}</ul>" if warn else ""}</div>
+</div>"""
+    return _page(TAB_TITLE, body)
 
 
 def _recent_pos_sales(limit: int = 50) -> list:
@@ -331,14 +433,15 @@ def _recent_pos_sales(limit: int = 50) -> list:
     try:
         cur = con.cursor()
         cur.execute(f"SELECT business_date, terminal_id, sale_id, status, voided, total, "
-                    f"warnings, received_at FROM {db.T('pos_sales')} "
+                    f"warnings, received_at, sale_uid, payments FROM {db.T('pos_sales')} "
                     f"ORDER BY received_at DESC LIMIT {int(limit)}")
         out = []
         for r in cur.fetchall():
             out.append({"business_date": r[0] or "", "terminal_id": r[1] or "",
                         "sale_id": r[2] or "", "status": r[3] or "", "voided": int(r[4] or 0),
                         "total": float(r[5] or 0), "warnings": json.loads(r[6] or "[]"),
-                        "received_at": r[7]})
+                        "received_at": r[7], "sale_uid": r[8] or "",
+                        "payment": _payment_label(json.loads(r[9] or "[]"))})
         return out
     finally:
         con.close()

@@ -194,6 +194,14 @@ def _portal(method, path, query, headers, read_body):
         return (200 if ok else 400), [], portal._page(
             "Daraz", f"<div class='box'><h1>{'Daraz connected' if ok else 'Daraz not connected'}"
             f"</h1><p>{html.escape(msg)}</p><p><a href='/imports'>Back to Imports</a></p></div>")
+    if path == "/tills/sale" and method == "GET":
+        if not portal.session_from(headers):
+            return 303, [("Location", "/login?next=/tills")], None
+        page = portal.sale_page(query.get("uid", "")[:200])
+        if page is None:
+            return 404, [], portal._page("Not found", "<div class='box'><h1>Sale not found</h1>"
+                                         "<p><a href='/tills'>Back to Tills</a></p></div>")
+        return 200, [], page
     if path in ("/", "/tills", "/imports", "/invoices") and method == "GET":
         if not portal.session_from(headers):
             loc = "/login" + ("" if path == "/" else "?next=" + path)

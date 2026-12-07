@@ -540,3 +540,57 @@ class TabIconTest(unittest.TestCase):
         page = portal._page("Anything", "<p>x</p>")
         self.assertIn("<title>FK Sales</title>", page)
         self.assertIn("/favicon.svg", page)
+
+
+class PosSalePageTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        os.environ.update(FK_PORTAL_PASSWORD="correct-horse-battery", FK_ADMIN_TOKEN="admintoken123")
+        import pos
+        self.pos = pos
+        self.key = "Bearer " + pos.create_key("FK-CMB-01", "T1")
+        sale = {"sale_id": "1201", "receipt_no": "POS 1201", "status": "Sale",
+                "business_date": "2026-12-05", "sale_time": "2026-12-05T14:05:09+05:30",
+                "employee": "Staff 1", "tax_total": 1128.81, "total": 7400.0,
+                "items": [{"sku": "FK-SHP-LR-03", "name": "Shampoo <LR>", "qty": 2,
+                           "unit_price": 2950.0, "line_total": 5900.0},
+                          {"sku": "FK-HM-WB-10", "name": "Wash Bar", "qty": 1,
+                           "unit_price": 1500.0, "line_total": 1500.0}],
+                "payments": [{"method": "Card", "amount": 5000.0},
+                             {"method": "Cash", "amount": 2400.0}]}
+        ret = {"sale_id": "1202", "status": "Return", "original_sale_id": "1201",
+               "business_date": "2026-12-05", "sale_time": "2026-12-05T15:00:00+05:30",
+               "tax_total": 228.81, "total": 1500.0,
+               "items": [{"sku": "FK-HM-WB-10", "name": "Wash Bar", "qty": 1,
+                          "unit_price": 1500.0, "line_total": 1500.0}],
+               "payments": [{"method": "Cash", "amount": 1500.0}]}
+        r = pos.ingest_sales(self.key, {"store_id": "FK-CMB-01", "terminal_id": "T1",
+                                        "sent_at": "2026-12-05T15:01:00+05:30",
+                                        "sales": [sale, ret]})
+        self.assertEqual(len(r["accepted"]), 2, r)
+
+    def test_tills_links_and_sale_page(self):
+        import portal
+        page = portal.tills_page()
+        uid = self.pos.sale_uid("FK-CMB-01", "T1", "1201")
+        self.assertIn("/tills/sale?uid=" + urllib.parse.quote(uid), page)
+        self.assertIn("Card + Cash", page)
+        sp = portal.sale_page(uid)
+        self.assertIn("Shampoo &lt;LR&gt;", sp)          # escaped
+        self.assertIn("5,000.00", sp)
+        self.assertIn("1202", sp)                         # linked return
+        rp = portal.sale_page(self.pos.sale_uid("FK-CMB-01", "T1", "1202"))
+        self.assertIn("Original sale", rp)
+        self.assertIsNone(portal.sale_page("nope"))
+
+    def test_route_needs_login(self):
+        import pos_http
+        st, hdrs, _ = pos_http._portal("GET", "/tills/sale", {"uid": "x"}, {}, lambda n: b"")
+        self.assertEqual(st, 303)
+
+    def test_dashboard_has_header_nav(self):
+        import portal
+        page = portal.dashboard_page()
+        self.assertIn("class='topnav'", page)
+        self.assertIn("<a class='btn primary' href='/'>Dashboard</a>", page)
+        self.assertNotIn("fk-nav", page)
