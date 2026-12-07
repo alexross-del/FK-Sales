@@ -139,7 +139,7 @@ def sync_woocommerce(days: int | None = None, source: str = "API sync") -> dict:
                404: "the REST API was not found (check WOO_BASE_URL)"}.get(code, str(e))
         salesdb.log_sync("woocommerce", f"API sync FAILED: {str(code or type(e).__name__)}")
         raise ImportError_(f"WooCommerce sync failed: {msg}") from None
-    lines, unmapped, unpaid = woocommerce.parse_orders(orders, require_paid=True)
+    lines, unmapped, unpaid = woocommerce.parse_orders(orders)
     res = salesdb.ingest(lines, source=f"woocommerce {source} ({len(orders)} orders, "
                                        f"last {cfg['days_back']} days)")
     record_unmapped("woocommerce", unmapped)
@@ -216,7 +216,8 @@ def sync_daraz() -> dict:
 # ---------------------------------------------------------------------------
 # WooCommerce webhook (the website pushes orders to us; no Cloudflare involved)
 # ---------------------------------------------------------------------------
-WOO_DROP_STATUSES = ("cancelled", "refunded", "failed", "trash")
+WOO_DROP_STATUSES = ("cancelled", "refunded", "failed", "trash", "pending")
+WOO_SALE_STATUSES = ("processing", "completed", "on-hold")
 
 
 def woo_webhook(headers, raw: bytes) -> tuple:
@@ -255,11 +256,11 @@ def woo_webhook(headers, raw: bytes) -> tuple:
     if status in WOO_DROP_STATUSES:
         n = salesdb.remove_order("woocommerce", oid, f"woocommerce webhook: order {oid} {status}")
         return 200, {"ok": True, "order": oid, "status": status, "removed": n}
-    if status not in ("processing", "completed"):
-        return 200, {"ok": True, "order": oid, "status": status, "ignored": "not paid yet"}
-    lines, unmapped, unpaid = woocommerce.parse_orders([order], require_paid=True)
+    if status not in WOO_SALE_STATUSES:
+        return 200, {"ok": True, "order": oid, "status": status, "ignored": "not a sale"}
+    lines, unmapped, unpaid = woocommerce.parse_orders([order])
     if not lines:
-        return 200, {"ok": True, "order": oid, "ignored": "no paid line items"}
+        return 200, {"ok": True, "order": oid, "ignored": "no line items"}
     res = salesdb.ingest(lines, source=f"woocommerce webhook: order {oid}")
     record_unmapped("woocommerce", unmapped)
     if res["changed"]:

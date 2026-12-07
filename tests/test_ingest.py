@@ -222,10 +222,16 @@ class WooWebhookTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]["fees"], rows[0]["net_amount"]), (360, 3640))
 
-    def test_unpaid_ignored_and_cancelled_removed(self):
-        st, d = self.post(self.order(status="pending", paid=False))
-        self.assertEqual(d.get("ignored"), "not paid yet")
-        self.post(self.order())
+    def test_unmarked_orders_count_and_cancelled_removed(self):
+        st, d = self.post(self.order(status="processing", paid=False, method="Cash on delivery"))
+        self.assertEqual(d["added"], 1)                       # never marked paid: still a sale
+        self.assertEqual(db.fetch_sales()[0]["order_date"], "2026-12-04")
+        st, d = self.post(self.order(status="on-hold", oid=602, paid=False))
+        self.assertEqual(d["added"], 1)
+        st, d = self.post(self.order(status="checkout-draft", oid=603, paid=False))
+        self.assertEqual(d.get("ignored"), "not a sale")
+        st, d = self.post(self.order(status="pending", oid=602, paid=False))   # marked unpaid
+        self.assertEqual(d["removed"], 1)
         st, d = self.post(self.order(status="refunded"))
         self.assertEqual(d["removed"], 1)
         self.assertEqual(db.fetch_sales(), [])
@@ -620,12 +626,16 @@ class WooSyncReportTest(unittest.TestCase):
                      "line_items": [{"name": "Shampoo", "sku": "FK-SHP-LR-03", "quantity": 1,
                                      "subtotal": "2000", "total": "2000", "total_tax": "0"}]},
                     {"id": 901, "status": "processing", "date_paid": None,
-                     "payment_method_title": "Cash on delivery", "line_items": []},
-                    {"id": 902, "status": "on-hold", "line_items": []}]
+                     "date_created": "2026-12-07T08:00:00",
+                     "payment_method_title": "Cash on delivery",
+                     "line_items": [{"name": "Wash Bar", "sku": "FK-HM-WB-10", "quantity": 1,
+                                     "subtotal": "1500", "total": "1500", "total_tax": "0"}]},
+                    {"id": 902, "status": "on-hold", "date_created": "2026-12-07T08:30:00",
+                     "line_items": [{"name": "Wash Bar", "sku": "FK-HM-WB-10", "quantity": 1,
+                                     "subtotal": "1500", "total": "1500", "total_tax": "0"}]}]
         self.w.fetch_orders = fake
         import imports
         r = imports.sync_woocommerce(days=14)
         self.assertIn("on-hold", seen["statuses"])
-        self.assertEqual(r["added"], 1)
-        self.assertEqual(r["not_paid"], [{"id": "901", "status": "processing"},
-                                         {"id": "902", "status": "on-hold"}])
+        self.assertEqual(r["added"], 3)                       # paid, unmarked COD, on-hold
+        self.assertEqual(r["not_paid"], [])

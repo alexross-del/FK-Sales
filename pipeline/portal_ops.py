@@ -176,10 +176,11 @@ def imports_page() -> str:
 <div class='grid2'>
 <div class='card'>
   <h2>Website (WooCommerce)</h2>
-  <p class='hint'><b>Live orders:</b> {'the website sends each paid order here automatically '
-   '(webhook). Cancelled or refunded orders are removed.' if os.environ.get('WOO_WEBHOOK_SECRET')
+  <p class='hint'><b>Live orders:</b> {'the website sends each order here automatically '
+   '(webhook). Every placed order counts (processing, on hold or completed); cancelled, '
+   'refunded, failed or pending-payment orders are left out or removed.' if os.environ.get('WOO_WEBHOOK_SECRET')
    else 'webhook not set up yet (WOO_WEBHOOK_SECRET).'}</p>
-  <p class='hint'><b>Sync button:</b> {'pulls paid orders from the last 60 days.' if woo_ok else
+  <p class='hint'><b>Sync button:</b> {'pulls orders from the last 60 days.' if woo_ok else
    'not configured (WOO_BASE_URL, WOO_CONSUMER_KEY, WOO_CONSUMER_SECRET).'}
    {'It connects to the website&#39;s server directly, so Cloudflare does not block it, '
     'and also runs automatically every day at 06:00 (Colombo) for the last 14 days.'
@@ -244,7 +245,7 @@ function showPreview(d){
   '<span class="stat"><b>'+rep+'</b><span>rows replacing '+d.removed+' (richer version)</span></span>'+
   '<span class="stat"><b>'+d.skipped+'</b><span>already in the database</span></span>'+
   '<span class="stat"><b>'+LKR(d.net_delta)+'</b><span>change in net (LKR)</span></span></div>';
- if(d.excluded) h+='<p class="hint">'+d.excluded+' cancelled, returned or unpaid line(s) were left out.</p>';
+ if(d.excluded) h+='<p class="hint">'+d.excluded+' cancelled, refunded or pending-payment line(s) were left out.</p>';
  if(d.unmapped&&d.unmapped.length) h+='<p class="hint">No master SKU yet for: '+d.unmapped.map(esc).join(', ')+'</p>';
  if(d.changes&&d.changes.length){
   h+='<div class="scroll" style="max-height:380px;overflow-y:auto"><table><tr><th>Change</th><th>Date</th>'+
@@ -276,7 +277,7 @@ function syncBtn(id,path,msgId){
   say(m,'Contacting the API; this can take up to a minute.');
   try{const d=await api(path,{json:{}});
    let t=esc(d.channel_label)+' sync: '+d.orders+' order(s) fetched, '+d.added+' new row(s), '+d.replaced+' replaced ('+d.seconds+' s).';
-   if(d.not_paid&&d.not_paid.length) t+=' Not imported because WooCommerce has no payment for them yet: '+d.not_paid.map(o=>'#'+esc(o.id)+' ('+esc(o.status)+')').join(', ')+'. They are picked up once paid or marked completed.';
+   if(d.not_paid&&d.not_paid.length) t+=' Not counted as sales: '+d.not_paid.map(o=>'#'+esc(o.id)+' ('+esc(o.status)+')').join(', ')+'.';
    flash(t);
    location.reload();}
   catch(e){say(m,esc(e.message),'bad');b.disabled=false;b.textContent=t;}});

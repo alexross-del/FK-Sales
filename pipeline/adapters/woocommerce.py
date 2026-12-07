@@ -165,7 +165,16 @@ def fetch_orders(cfg):
 # ---------------------------------------------------------------------------
 # Parsing (shared by API and offline JSON)
 # ---------------------------------------------------------------------------
-def parse_orders(orders, require_paid=True):
+# Orders with these statuses are never sales: cancelled, refunded, failed, deleted, or
+# "pending payment" (the customer never finished checkout).
+NOT_SALE_STATUSES = ("cancelled", "refunded", "failed", "trash", "pending",
+                     "checkout-draft", "draft")
+
+
+def parse_orders(orders, require_paid=False):
+    """Every posted order counts as a sale (staff rarely mark orders paid), except the
+    NOT_SALE_STATUSES. require_paid=True restores the stricter rule: a payment date
+    or 'completed' is needed."""
     sku_map = load_sku_map()
     lines, unmapped = [], []
     skipped_unpaid = []
@@ -174,10 +183,8 @@ def parse_orders(orders, require_paid=True):
         oid = str(o.get("id", "")).strip()
         status = (o.get("status") or "").strip()
         paid_ts = o.get("date_paid") or o.get("date_paid_gmt")
-        # 'completed' implies fulfilled+paid; otherwise trust the payment date.
-        # This drops on-hold / pending / unpaid-"processing" orders.
         is_paid = bool(paid_ts) or status == "completed"
-        if require_paid and not is_paid:
+        if status.lower() in NOT_SALE_STATUSES or (require_paid and not is_paid):
             skipped_unpaid.append((oid, status))
             continue
         odate = iso_date(paid_ts or o.get("date_created") or "")
@@ -345,7 +352,7 @@ def run():
               f"Create {os.path.relpath(CONFIG, os.path.dirname(folder))} to enable.")
         return
 
-    require_paid = cfg.get("require_paid", True) if cfg else True
+    require_paid = cfg.get("require_paid", False) if cfg else False
     lines, unmapped, skipped = parse_orders(orders, require_paid=require_paid)
     written = append_sales_lines(lines, source=f"woocommerce {source}")
     from common import db_backend
