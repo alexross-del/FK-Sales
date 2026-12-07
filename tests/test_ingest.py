@@ -594,3 +594,38 @@ class PosSalePageTest(unittest.TestCase):
         self.assertIn("class='topnav'", page)
         self.assertIn("<a class='btn primary' href='/'>Dashboard</a>", page)
         self.assertNotIn("fk-nav", page)
+
+
+class WooSyncReportTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        os.environ.update(WOO_BASE_URL="https://shop.example", WOO_CONSUMER_KEY="ck_x",
+                          WOO_CONSUMER_SECRET="cs_x")
+        import woocommerce
+        self.w = woocommerce
+        self._orig = woocommerce.fetch_orders
+
+    def tearDown(self):
+        self.w.fetch_orders = self._orig
+        for k in ("WOO_BASE_URL", "WOO_CONSUMER_KEY", "WOO_CONSUMER_SECRET"):
+            os.environ.pop(k, None)
+
+    def test_unpaid_orders_are_listed(self):
+        seen = {}
+
+        def fake(cfg):
+            seen["statuses"] = cfg["statuses"]
+            return [{"id": 900, "status": "completed", "date_paid": "2026-12-07T09:00:00",
+                     "currency": "LKR", "payment_method_title": "Card",
+                     "line_items": [{"name": "Shampoo", "sku": "FK-SHP-LR-03", "quantity": 1,
+                                     "subtotal": "2000", "total": "2000", "total_tax": "0"}]},
+                    {"id": 901, "status": "processing", "date_paid": None,
+                     "payment_method_title": "Cash on delivery", "line_items": []},
+                    {"id": 902, "status": "on-hold", "line_items": []}]
+        self.w.fetch_orders = fake
+        import imports
+        r = imports.sync_woocommerce(days=14)
+        self.assertIn("on-hold", seen["statuses"])
+        self.assertEqual(r["added"], 1)
+        self.assertEqual(r["not_paid"], [{"id": "901", "status": "processing"},
+                                         {"id": "902", "status": "on-hold"}])

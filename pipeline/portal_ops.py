@@ -275,7 +275,9 @@ function syncBtn(id,path,msgId){
   const m=document.getElementById(msgId),t=b.textContent; b.disabled=true;b.textContent='Syncing…';
   say(m,'Contacting the API; this can take up to a minute.');
   try{const d=await api(path,{json:{}});
-   flash(esc(d.channel_label)+' sync: '+d.orders+' order(s) fetched, '+d.added+' new row(s), '+d.replaced+' replaced ('+d.seconds+' s).');
+   let t=esc(d.channel_label)+' sync: '+d.orders+' order(s) fetched, '+d.added+' new row(s), '+d.replaced+' replaced ('+d.seconds+' s).';
+   if(d.not_paid&&d.not_paid.length) t+=' Not imported because WooCommerce has no payment for them yet: '+d.not_paid.map(o=>'#'+esc(o.id)+' ('+esc(o.status)+')').join(', ')+'. They are picked up once paid or marked completed.';
+   flash(t);
    location.reload();}
   catch(e){say(m,esc(e.message),'bad');b.disabled=false;b.textContent=t;}});
 }

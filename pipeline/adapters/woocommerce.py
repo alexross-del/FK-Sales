@@ -302,7 +302,7 @@ def env_config():
         ipaddress.ip_address(origin)          # refuse anything that is not an IP
     return {"base_url": base, "consumer_key": key, "consumer_secret": secret,
             "origin_ip": origin,
-            "statuses": ["completed", "processing"], "extra_headers": extra,
+            "statuses": ["completed", "processing", "on-hold"], "extra_headers": extra,
             "days_back": int(os.environ.get("WOO_DAYS_BACK", "60") or 60)}
 
 

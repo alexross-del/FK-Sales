@@ -144,8 +144,11 @@ def sync_woocommerce(days: int | None = None, source: str = "API sync") -> dict:
                                        f"last {cfg['days_back']} days)")
     record_unmapped("woocommerce", unmapped)
     salesdb.apply_payment_fees(salesdb.get_payment_fees())
+    paid_ids = {str(o.get("id")) for o in orders} - {str(u[0]) for u in unpaid}
+    waiting = [{"id": str(oid), "status": st} for oid, st in unpaid][:20]
     return {**_result("API", "woocommerce", lines, unmapped, len(unpaid), res),
-            "orders": len(orders), "seconds": round(time.time() - t0, 1)}
+            "orders": len(orders), "paid_orders": len(paid_ids), "not_paid": waiting,
+            "seconds": round(time.time() - t0, 1)}
 
 
 def daraz_auth_url() -> str | None:
