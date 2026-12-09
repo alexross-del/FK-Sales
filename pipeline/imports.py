@@ -159,7 +159,7 @@ def daraz_auth_url() -> str | None:
         return None
     q = urllib.parse.urlencode({"response_type": "code", "force_auth": "true",
                                 "redirect_uri": cfg["redirect_uri"], "client_id": cfg["app_key"]})
-    return f"{cfg.get('auth_base', 'https://api.daraz.com').rstrip('/')}/oauth/authorize?{q}"
+    return f"{cfg.get('auth_base', 'https://api.daraz.lk').rstrip('/')}/oauth/authorize?{q}"
 
 
 def daraz_status() -> dict:

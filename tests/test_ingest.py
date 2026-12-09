@@ -489,7 +489,7 @@ class DarazAuthTest(unittest.TestCase):
         import imports
         st = imports.daraz_status()
         self.assertEqual(st["redirect_uri"], "https://fk.example.app/daraz/callback")
-        self.assertTrue(st["auth_url"].startswith("https://api.daraz.com/oauth/authorize?"))
+        self.assertTrue(st["auth_url"].startswith("https://api.daraz.lk/oauth/authorize?"))
         self.assertIn("client_id=k123", st["auth_url"])
         self.assertFalse(st["authorised"])
 
@@ -497,19 +497,18 @@ class DarazAuthTest(unittest.TestCase):
         s = self.daraz._created_after({"days_back": 30, "tz_offset": "+05:30"})
         self.assertRegex(s, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+05:30$")
 
-    def test_exchange_falls_back_to_country_gateway(self):
+    def test_exchange_uses_country_gateway_with_post(self):
         seen = []
 
-        def fake(cfg, path, params=None, protected=True, base_url=None):
-            seen.append(base_url)
-            if "daraz.com" in base_url:
-                raise RuntimeError("code=InvalidApiPath")
+        def fake(cfg, path, params=None, protected=True, base_url=None, post=False):
+            seen.append((base_url, path, post, params))
             return {"code": "0", "access_token": "AT", "refresh_token": "RT",
                     "expires_in": 3600}
         self.daraz._call = fake
         import imports
         self.assertEqual(imports.daraz_exchange_code("https://x/cb?code=abc_123"), {"ok": True})
-        self.assertEqual(seen, ["https://api.daraz.com/rest", "https://api.daraz.lk/rest"])
+        self.assertEqual(seen, [("https://api.daraz.lk/rest", "/auth/token/create", True,
+                                 {"code": "abc_123"})])
         self.assertTrue(imports.daraz_status()["authorised"])
         self.assertEqual(salesdb.get_setting("daraz_tokens")["refresh_token"], "RT")
 

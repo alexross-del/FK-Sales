@@ -61,7 +61,7 @@ def _env_config():
     redirect = os.environ.get("DARAZ_REDIRECT_URI", "").strip() or (
         f"https://{host}/daraz/callback" if host else "https://localhost")
     cfg = {"base_url": os.environ.get("DARAZ_BASE_URL", "https://api.daraz.lk/rest"),
-           "auth_base": os.environ.get("DARAZ_AUTH_BASE", "https://api.daraz.com"),
+           "auth_base": os.environ.get("DARAZ_AUTH_BASE", "https://api.daraz.lk"),
            "app_key": key, "app_secret": secret, "redirect_uri": redirect,
            "tz_offset": "+05:30", "require_valid": True,
            "days_back": int(os.environ.get("DARAZ_DAYS_BACK", "30") or 30)}
@@ -100,7 +100,7 @@ def _sign(secret, api_path, params):
     return hmac.new(secret.encode(), base.encode(), hashlib.sha256).hexdigest().upper()
 
 
-def _call(cfg, api_path, biz_params=None, protected=True, base_url=None):
+def _call(cfg, api_path, biz_params=None, protected=True, base_url=None, post=False):
     """Signed GET against the Daraz gateway. Returns the parsed JSON `data`
     (or raises RuntimeError with the Daraz error code/message)."""
     params = {
@@ -113,8 +113,13 @@ def _call(cfg, api_path, biz_params=None, protected=True, base_url=None):
     params.update({k: v for k, v in (biz_params or {}).items() if v is not None})
     params["sign"] = _sign(cfg["app_secret"], api_path, params)
 
-    url = (base_url or cfg["base_url"]).rstrip("/") + api_path + "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url)
+    url = (base_url or cfg["base_url"]).rstrip("/") + api_path
+    if post:      # token calls: form-encoded body, as the Daraz seller-auth sample does
+        req = urllib.request.Request(url, data=urllib.parse.urlencode(params).encode(),
+                                     method="POST")
+        req.add_header("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
+    else:
+        req = urllib.request.Request(url + "?" + urllib.parse.urlencode(params))
     req.add_header("User-Agent", _UA)
     with urllib.request.urlopen(req, timeout=60) as resp:
         body = json.loads(resp.read().decode())
@@ -128,10 +133,10 @@ def _call(cfg, api_path, biz_params=None, protected=True, base_url=None):
 # OAuth token exchange / refresh (used by daraz_auth.py and auto-refresh)
 # ---------------------------------------------------------------------------
 def _auth_bases(cfg):
-    """Token calls go to the global auth gateway (api.daraz.com/rest); the
-    country gateway is tried as a fallback."""
+    """Token calls go to the country gateway (https://api.daraz.lk/rest); a different
+    DARAZ_AUTH_BASE, if set, is tried first."""
     bases = []
-    for b in (cfg.get("auth_base", "https://api.daraz.com").rstrip("/") + "/rest",
+    for b in (cfg.get("auth_base", "https://api.daraz.lk").rstrip("/") + "/rest",
               cfg["base_url"]):
         if b.rstrip("/") not in [x.rstrip("/") for x in bases]:
             bases.append(b)
@@ -142,7 +147,7 @@ def _auth_call(cfg, api_path, params):
     err = None
     for base in _auth_bases(cfg):
         try:
-            body = _call(cfg, api_path, params, protected=False, base_url=base)
+            body = _call(cfg, api_path, params, protected=False, base_url=base, post=True)
             if body.get("access_token"):
                 return body
             err = RuntimeError(f"Daraz {api_path} returned no access token "
