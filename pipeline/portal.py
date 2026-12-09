@@ -183,7 +183,7 @@ def _page(title: str, body: str, refresh_s: int = 0) -> str:
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>{meta}"
             f"<title>{TAB_TITLE}</title>{ICON_LINKS}{_THEME_JS}{build_dashboard.BRAND_HEAD}"
-            f"<style>{build_dashboard.BRAND_TOKENS}{_STYLE}</style></head>"
+            f"<style>{build_dashboard.BRAND_TOKENS}{_STYLE}{MOBILE_CSS}</style></head>"
             f"<body>{body}</body></html>")
 
 
@@ -208,8 +208,23 @@ def login_page(error: str = "", next_path: str = "/") -> str:
 </form></div>""")
 
 
+# Phones: keep the page exactly screen-wide (no sideways drift) and stop iPhones zooming
+# into text boxes, which happens when their text is under 16px and leaves the page
+# scrolled sideways. Wide tables still scroll inside their own card (.scroll).
+MOBILE_CSS = """
+html,body{max-width:100%;overflow-x:hidden}
+@supports (overflow:clip){html,body{overflow-x:clip}}
+img,svg,canvas,video{max-width:100%}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+td.r,th.r{white-space:nowrap}
+@media (max-width:700px){
+  input,select,textarea{font-size:16px!important}
+  .wrap{padding-left:16px!important;padding-right:16px!important}
+}
+"""
+
 # The dashboard (build_dashboard.py) has no portal CSS, so the header nav brings its own.
-NAV_CSS = """<style>
+NAV_CSS = """<style>""" + MOBILE_CSS + """
 .topnav{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .topnav .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .topnav form{margin:0}
