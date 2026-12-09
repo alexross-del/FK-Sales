@@ -510,8 +510,42 @@ def _all_pages(cfg, path, params):
     return out
 
 
+# Section anchors on the shop page (the <div id> of each block), used as
+# https://forestkindbody.com/shop/#Shop_Hair_Care. Re-read from the live page on each
+# refresh; this list is the fallback if that fails.
+SHOP_SECTIONS = ["Shop_Hair_Care", "Shop_Body_Care", "Shop_Skin_Care", "Shop_Gift_Cards"]
+
+
+def shop_sections(html_text: str) -> list:
+    import re
+    out = []
+    for sid in re.findall(r'id=["\'](Shop_[A-Za-z0-9_-]{1,60})["\']', html_text or ""):
+        if sid not in out:
+            out.append(sid)
+    return out
+
+
+def _fetch_shop_sections(cfg) -> list:
+    url = cfg["base_url"].rstrip("/") + "/shop/"
+    req = urllib.request.Request(url)
+    req.add_header("User-Agent", _UA)
+    req.add_header("Accept", "text/html")
+    origin = cfg.get("origin_ip")
+    opener = _pinned_opener(origin) if origin else urllib.request.build_opener()
+    with opener.open(req, timeout=30) as resp:
+        return shop_sections(resp.read(3_000_000).decode("utf-8", "replace"))
+
+
+def section_label(sid: str) -> str:
+    return sid.removeprefix("Shop_").replace("_", " ").replace("-", " ").strip()
+
+
 def fetch_site_pages(cfg) -> dict:
     base = cfg["base_url"].rstrip("/")
+    try:
+        sections = _fetch_shop_sections(cfg) or SHOP_SECTIONS
+    except Exception:  # noqa: BLE001 - the shop page is optional
+        sections = SHOP_SECTIONS
     cats = _all_pages(cfg, "/wp-json/wc/v3/products/categories",
                       {"hide_empty": "true", "_fields": "id,name,slug,parent,count"})
     links = {}
@@ -539,7 +573,9 @@ def fetch_site_pages(cfg) -> dict:
     products = [{"name": html_unescape(p.get("name") or ""), "link": p.get("permalink") or "",
                  "cats": [c.get("id") for c in p.get("categories") or []]}
                 for p in prods if p.get("permalink")]
-    return {"shop": f"{base}/shop/", "categories": categories, "products": products}
+    return {"shop": f"{base}/shop/", "categories": categories, "products": products,
+            "sections": [{"id": sid, "name": section_label(sid), "link": f"{base}/shop/#{sid}"}
+                         for sid in sections]}
 
 
 def html_unescape(s: str) -> str:

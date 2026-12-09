@@ -132,7 +132,7 @@ def _link_builder(campaigns, pages=None) -> str:
   <p class='hint'>Make a tagged link for a post, story, bio or boost, so orders from it are
   credited in the tables below. Lower case and hyphens only; spaces are converted.</p>
   <div class='row'>
-    <label style='flex:1 1 300px'>Pick a page
+    <label style='flex:1 1 300px'>Pick a page or section
       <select id='lbpick' style='width:100%'><option value=''>Loading the shop's pages…</option>
       </select></label>
     <label style='flex:2 1 340px'>Page address (or type your own)
@@ -182,7 +182,6 @@ _LB_JS = r"""
   url.searchParams.set('utm_medium',$('lbmed').value);
   url.searchParams.set('utm_campaign',camp);
   if(content) url.searchParams.set('utm_content',content);
-  url.hash='';
   $('lbout').value=url.toString();
  }
  ['lbpage','lbsrc','lbother','lbmed','lbcamp','lbcontent'].forEach(id=>{
@@ -197,11 +196,16 @@ _LB_JS = r"""
  // page picker: shop, categories, then products grouped by top-level category
  const pick=$('lbpick');
  function opt(v,t){const o=document.createElement('option');o.value=v;o.textContent=t;return o;}
+ const DEFAULT_SECTIONS=['Hair_Care','Body_Care','Skin_Care','Gift_Cards'].map(k=>
+   ({link:'https://forestkindbody.com/shop/#Shop_'+k,name:k.replace('_',' ')}));
  function fill(p){
   pick.innerHTML='';
-  if(!p||!p.categories){pick.appendChild(opt('','(could not load the shop pages)'));return;}
+  if(!p||!p.categories) p={shop:'https://forestkindbody.com/shop/',categories:[],products:[],sections:DEFAULT_SECTIONS};
   pick.appendChild(opt('','Choose a page…'));
   pick.appendChild(opt(p.shop,'Shop (all products)'));
+  const secs=(p.sections&&p.sections.length)?p.sections:DEFAULT_SECTIONS;
+  const sg=document.createElement('optgroup'); sg.label='Shop page sections';
+  secs.forEach(x=>sg.appendChild(opt(x.link,'Shop: '+x.name))); pick.appendChild(sg);
   const cats=p.categories, byId={}; cats.forEach(c=>byId[c.id]=c);
   const top=c=>{let x=c,g=0;while(x&&x.parent&&byId[x.parent]&&g<10){x=byId[x.parent];g++;}return x;};
   const tops=cats.filter(c=>!c.parent||!byId[c.parent]).sort((a,b)=>a.name.localeCompare(b.name));
@@ -224,8 +228,9 @@ _LB_JS = r"""
  async function refresh(){
   $('lbpickmsg').textContent='Reading the shop\u2019s categories and products…';
   try{const d=await api('/portal/api/woo/pages/refresh',{json:{}}); fill(d);}
-  catch(e){ $('lbpickmsg').textContent='Could not read the shop pages ('+e.message+'). Type the address instead.';
-    if(!pick.options.length||!pick.value) {pick.innerHTML='';pick.appendChild(opt('','(type the address instead)'));} }
+  catch(e){ if(!cached) fill(null);
+    $('lbpickmsg').textContent='Could not read the shop\u2019s categories and products ('+e.message+
+      '). The shop sections are still listed, or type an address.'; }
  }
  pick.addEventListener('change',()=>{ if(pick.value){ $('lbpage').value=pick.value; touched=true; build(); }});
  let cached=null; try{cached=JSON.parse($('lbpages').textContent);}catch(e){}

@@ -818,17 +818,40 @@ class SitePagesTest(unittest.TestCase):
                          "permalink": "https://shop.example/product/curl-club-set/",
                          "categories": [{"id": 2}]}], hdr
             return [], hdr
-        orig = woocommerce._get
+        orig, orig_sec = woocommerce._get, woocommerce._fetch_shop_sections
         woocommerce._get = fake_get
+        woocommerce._fetch_shop_sections = lambda cfg: ["Shop_Hair_Care", "Shop_New_In"]
         try:
             r = imports.refresh_site_pages()
         finally:
-            woocommerce._get = orig
+            woocommerce._get, woocommerce._fetch_shop_sections = orig, orig_sec
             for k in ("WOO_BASE_URL", "WOO_CONSUMER_KEY", "WOO_CONSUMER_SECRET"):
                 os.environ.pop(k, None)
         cats = {c["name"]: c["link"] for c in r["categories"]}
         self.assertEqual(cats, {"Hair": "https://shop.example/shop/hair/",
                                 "Curly & Coily": "https://shop.example/product-category/hair/curly/"})
         self.assertEqual(r["products"][0]["cats"], [2])
+        self.assertEqual([x["link"] for x in r["sections"]],
+                         ["https://shop.example/shop/#Shop_Hair_Care",
+                          "https://shop.example/shop/#Shop_New_In"])
         self.assertEqual(imports.site_pages()["shop"], "https://shop.example/shop/")
         self.assertTrue(all("status=publish" in u for u in calls if "/wc/v3/products?" in u))
+
+
+class ShopSectionsTest(unittest.TestCase):
+    def test_sections_parsed_in_order_without_duplicates(self):
+        import woocommerce
+        html_text = ('<div id="Shop_Hair_Care"></div><div id=\'Shop_Body_Care\'>'
+                     '<div id="Shop_Skin_Care"></div><div id="Shop_Skin_Care"></div>'
+                     '<div id="Shop_Gift_Cards"></div><div id="elementor-1"></div>')
+        self.assertEqual(woocommerce.shop_sections(html_text),
+                         ["Shop_Hair_Care", "Shop_Body_Care", "Shop_Skin_Care", "Shop_Gift_Cards"])
+        self.assertEqual(woocommerce.section_label("Shop_Hair_Care"), "Hair Care")
+
+    def test_real_shop_page_if_present(self):
+        import glob, woocommerce
+        f = glob.glob("/root/.claude/uploads/*/*Shop___ForestKind*.html")
+        if not f:
+            self.skipTest("no saved shop page")
+        self.assertEqual(woocommerce.shop_sections(open(f[0], encoding="utf-8").read()),
+                         woocommerce.SHOP_SECTIONS)
