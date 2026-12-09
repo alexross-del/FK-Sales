@@ -782,3 +782,12 @@ class AttributionTest(unittest.TestCase):
         self.assertIn("dec-launch", page)
         self.assertIn("/product/shampoo/", page)
         self.assertIn("67%", page)                        # 2 of 3 with a known source
+
+
+class LinkBuilderTest(unittest.TestCase):
+    def test_builder_on_website_page(self):
+        _reset()
+        import portal_website
+        page = portal_website.website_page()
+        for needle in ("Link builder", "id='lbout'", "paid_social", "utm_campaign"):
+            self.assertIn(needle, page)

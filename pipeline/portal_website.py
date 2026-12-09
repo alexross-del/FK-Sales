@@ -67,6 +67,81 @@ def _table(head, rows, empty="No data yet."):
     return f"<div class='scroll'><table><tr>{th}</tr>{body}</table></div>"
 
 
+SITE = "https://forestkindbody.com"
+SOURCES = [("instagram", "Instagram"), ("facebook", "Facebook"), ("whatsapp", "WhatsApp"),
+           ("tiktok", "TikTok"), ("email", "Email / newsletter"), ("google", "Google")]
+MEDIUMS = [("social", "Post, story or bio (unpaid)"), ("paid_social", "Boosted post or ad"),
+           ("email", "Email"), ("referral", "Another website or partner")]
+
+
+def _link_builder(campaigns) -> str:
+    src = "".join(f"<option value='{v}'>{l}</option>" for v, l in SOURCES)
+    src += "<option value='_other'>Other…</option>"
+    med = "".join(f"<option value='{v}'>{l}</option>" for v, l in MEDIUMS)
+    dl = "".join(f"<option value='{_E(c)}'>" for c in campaigns)
+    return f"""
+<div class='card'><h2>Link builder</h2>
+  <p class='hint'>Make a tagged link for a post, story, bio or boost, so orders from it are
+  credited in the tables below. Lower case and hyphens only; spaces are converted.</p>
+  <div class='row'>
+    <label style='flex:1 1 320px'>Page on the website
+      <input id='lbpage' value='{SITE}/' style='width:100%'></label>
+  </div>
+  <div class='row'>
+    <label>Where it's posted<select id='lbsrc'>{src}</select></label>
+    <label id='lbotherw' style='display:none'>Other source<input id='lbother' placeholder='e.g. partner-blog'></label>
+    <label>Type<select id='lbmed'>{med}</select></label>
+    <label style='flex:1 1 220px'>Campaign name
+      <input id='lbcamp' list='lbcamps' placeholder='e.g. curl-club-dec' style='width:100%'></label>
+    <label>Variant (optional)<input id='lbcontent' placeholder='e.g. story-2'></label>
+  </div>
+  <datalist id='lbcamps'>{dl}</datalist>
+  <div class='row'><input id='lbout' readonly style='flex:1 1 420px;width:100%'>
+    <button class='btn primary' id='lbcopy' type='button'>Copy link</button></div>
+  <div id='lbmsg' class='msg'></div>
+  <p class='hint' style='margin-top:10px'>For a boost in Meta Ads Manager, paste only the part
+  after the ? into the "URL parameters" box. Previously used campaign names are suggested
+  as you type.</p>
+</div>"""
+
+
+_LB_JS = r"""
+(function(){
+ const $=id=>document.getElementById(id);
+ const slug=v=>String(v||'').toLowerCase().trim().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60);
+ function build(){
+  const m=$('lbmsg'); m.textContent=''; m.className='msg';
+  $('lbotherw').style.display=$('lbsrc').value==='_other'?'':'none';
+  let url;
+  try{ let raw=$('lbpage').value.trim(); if(!/^https?:\/\//i.test(raw)) raw='https://'+raw;
+       url=new URL(raw);}catch(e){ $('lbout').value=''; return say(m,'Enter a page address.','bad'); }
+  const host=url.hostname.replace(/^www\./,'');
+  if(host!=='forestkindbody.com'){ $('lbout').value=''; return say(m,'Use a forestkindbody.com page.','bad'); }
+  url.protocol='https:';
+  [...url.searchParams.keys()].filter(k=>k.startsWith('utm_')).forEach(k=>url.searchParams.delete(k));
+  const src=$('lbsrc').value==='_other'?slug($('lbother').value):$('lbsrc').value;
+  const camp=slug($('lbcamp').value), content=slug($('lbcontent').value);
+  if(!src){ $('lbout').value=''; return say(m,'Enter the other source.','bad'); }
+  if(!camp){ $('lbout').value=''; return say(m,'Enter a campaign name.','bad'); }
+  url.searchParams.set('utm_source',src);
+  url.searchParams.set('utm_medium',$('lbmed').value);
+  url.searchParams.set('utm_campaign',camp);
+  if(content) url.searchParams.set('utm_content',content);
+  url.hash='';
+  $('lbout').value=url.toString();
+ }
+ ['lbpage','lbsrc','lbother','lbmed','lbcamp','lbcontent'].forEach(id=>{
+  $(id).addEventListener('input',build); $(id).addEventListener('change',build);});
+ $('lbcopy').addEventListener('click',async()=>{
+  build(); const v=$('lbout').value; if(!v) return;
+  try{ await navigator.clipboard.writeText(v); say($('lbmsg'),'Copied.','good'); }
+  catch(e){ $('lbout').select(); say($('lbmsg'),'Press Ctrl+C to copy the selected link.'); }
+ });
+ build();
+})();
+"""
+
+
 def website_page() -> str:
     orders = _orders()
     today = date.today()
@@ -157,6 +232,7 @@ sales in LKR, ex VAT, after payment fees. Google Analytics figures will be added
   <div class='row'><button class='btn' id='backfill'>Load sources for all past orders</button></div>
   <div id='bfmsg' class='msg'></div>
 </div>
+{_link_builder(sorted(camp))}
 <div class='card'><h2>Sales by source, by month</h2>
   <p class='hint'>Net LKR and order count. "Direct" includes app links with no tag, such as
   Instagram bio links without UTM parameters.</p>
@@ -178,7 +254,7 @@ sales in LKR, ex VAT, after payment fees. Google Analytics figures will be added
 <div class='card'><h2>Devices (last 90 days)</h2>
   {_table(["Device", "Orders", "Net LKR"], dev_rows)}</div>
 </div>"""
-    script = """
+    script = _LB_JS + """
 const bf=document.getElementById('backfill');
 bf.addEventListener('click',async()=>{
  const m=document.getElementById('bfmsg'),t=bf.textContent; bf.disabled=true;bf.textContent='Loading…';
