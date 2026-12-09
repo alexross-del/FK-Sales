@@ -209,7 +209,7 @@ def _portal(method, path, query, headers, read_body):
             return 404, [], portal._page("Not found", "<div class='box'><h1>Sale not found</h1>"
                                          "<p><a href='/tills'>Back to Tills</a></p></div>")
         return 200, [], page
-    if path in ("/", "/tills", "/imports", "/invoices") and method == "GET":
+    if path in ("/", "/tills", "/imports", "/invoices", "/website") and method == "GET":
         if not portal.session_from(headers):
             loc = "/login" + ("" if path == "/" else "?next=" + path)
             return 303, [("Location", loc)], None
@@ -220,8 +220,12 @@ def _portal(method, path, query, headers, read_body):
                 page = portal.tills_page()
             else:
                 import portal_ops
-                page = (portal_ops.imports_page() if path == "/imports"
-                        else portal_ops.invoices_page())
+                if path == "/website":
+                    import portal_website
+                    page = portal_website.website_page()
+                else:
+                    page = (portal_ops.imports_page() if path == "/imports"
+                            else portal_ops.invoices_page())
         except Exception:
             traceback.print_exc()
             return 503, [], portal._page("Unavailable", "<div class='box'><h1>Temporarily "

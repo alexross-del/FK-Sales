@@ -221,7 +221,8 @@ NAV_CSS = """<style>
 </style>"""
 
 
-PAGES = [("/", "Dashboard"), ("/imports", "Imports"), ("/invoices", "Invoices"),
+PAGES = [("/", "Dashboard"), ("/website", "Website"), ("/imports", "Imports"),
+         ("/invoices", "Invoices"),
          ("/tills", "Tills")]
 
 

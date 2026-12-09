@@ -138,6 +138,8 @@ def fetch_orders(cfg):
     base = cfg["base_url"].rstrip("/")
     statuses = ",".join(cfg.get("statuses", ["completed", "processing"]))
     params = {"per_page": "100", "status": statuses, "orderby": "date", "order": "desc"}
+    if cfg.get("fields"):
+        params["_fields"] = ",".join(cfg["fields"])     # smaller responses
     days = cfg.get("days_back")
     if days:
         # ISO 8601 'after' filter; computed by the caller and passed in cfg
@@ -374,3 +376,113 @@ def run():
 
 if __name__ == "__main__":
     run()
+
+
+# ---------------------------------------------------------------------------
+# Order attribution (WooCommerce 8.5+ stores where each order came from as
+# _wc_order_attribution_* order meta). Only marketing fields are read; the
+# customer's user agent and anything personal are ignored.
+# ---------------------------------------------------------------------------
+_ATTR = "_wc_order_attribution_"
+_SOCIAL = (("instagram", "Instagram"), ("facebook", "Facebook"), ("fb", "Facebook"),
+           ("tiktok", "TikTok"), ("whatsapp", "WhatsApp"), ("wa.me", "WhatsApp"),
+           ("youtube", "YouTube"), ("pinterest", "Pinterest"), ("linkedin", "LinkedIn"),
+           ("t.co", "X / Twitter"), ("twitter", "X / Twitter"))
+_SEARCH = ("google", "bing", "yahoo", "duckduckgo", "yandex", "baidu", "ecosia")
+_PAID = ("cpc", "ppc", "paid", "paidsocial", "paid_social", "paid-social", "ads", "ad",
+         "boost", "boosted", "sponsored", "display")
+
+
+def _host(url: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if "//" not in u:
+        u = "//" + u
+    try:
+        h = (urllib.parse.urlsplit(u).hostname or "").lower()
+    except ValueError:
+        return ""
+    return h[4:] if h.startswith("www.") else h
+
+
+def _path(url: str) -> str:
+    try:
+        p = urllib.parse.urlsplit((url or "").strip()).path or ""
+    except ValueError:
+        return ""
+    return p[:200]
+
+
+def _int(v):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_source(source_type: str, utm_source: str, utm_medium: str,
+                    referrer_host: str = "") -> tuple:
+    """(group, label) for reporting, e.g. ('Instagram', 'Instagram (paid)')."""
+    st = (source_type or "").lower()
+    src = (utm_source or "").lower().strip()
+    med = (utm_medium or "").lower().strip()
+    probe = src or (referrer_host or "").lower()
+    if not st and not probe:
+        return "Unknown", "Unknown"
+    if st == "admin":
+        return "Admin / manual", "Created in WooCommerce admin"
+    if st == "mobile_app":
+        return "Mobile app", "WooCommerce mobile app"
+    if st == "pos":
+        return "Admin / manual", "WooCommerce POS"
+    if st == "typein" or probe in ("(direct)", "direct"):
+        return "Direct", "Direct (typed in, bookmark or untagged app link)"
+    paid = med in _PAID
+    for key, name in _SOCIAL:
+        # dotted keys (t.co, wa.me) must be the whole host, or "lankapost.com" is X
+        hit = (probe == key or probe.endswith("." + key)) if "." in key else key in probe
+        if hit:
+            return name, f"{name} ({'paid' if paid else 'organic'})"
+    if any(k in probe for k in _SEARCH):
+        name = next(k for k in _SEARCH if k in probe).capitalize()
+        if paid or med == "cpc":
+            return "Google Ads" if name == "Google" else "Paid search", f"{name} ads"
+        return ("Google search" if name == "Google" else "Other search"), f"{name} search"
+    if med in ("email", "newsletter"):
+        return "Email", f"Email ({probe or 'unknown'})"
+    if st == "referral":
+        return "Other websites", f"Referral: {probe}"
+    return "Other campaigns", f"{probe or 'unknown'} / {med or '-'}"
+
+
+def attribution(order: dict):
+    """Attribution row for one REST/webhook order, or None if it carries none."""
+    meta = {}
+    for m in order.get("meta_data") or []:
+        k = str(m.get("key") or "")
+        if k.startswith(_ATTR):
+            meta[k[len(_ATTR):]] = m.get("value")
+    oid = str(order.get("id") or "").strip()
+    if not oid:
+        return None
+    st = str(meta.get("source_type") or "").strip()
+    utm_source = str(meta.get("utm_source") or "").strip()[:120]
+    utm_medium = str(meta.get("utm_medium") or "").strip()[:120]
+    utm_campaign = str(meta.get("utm_campaign") or "").strip()[:200]
+    ref_host = _host(str(meta.get("referrer") or ""))
+    group, label = classify_source(st, utm_source, utm_medium, ref_host)
+    paid_ts = order.get("date_paid") or order.get("date_paid_gmt")
+    return {
+        "channel": CHANNEL, "order_id": oid,
+        "order_date": iso_date(paid_ts or order.get("date_created") or ""),
+        "status": str(order.get("status") or ""),
+        "source_type": st or ("" if meta else "none"),
+        "source_group": group, "source_label": label,
+        "utm_source": utm_source, "utm_medium": utm_medium, "utm_campaign": utm_campaign,
+        "referrer_host": ref_host[:120],
+        "device_type": str(meta.get("device_type") or "").strip()[:40],
+        "landing_path": _path(str(meta.get("session_entry") or "")),
+        "session_pages": _int(meta.get("session_pages")),
+        "session_count": _int(meta.get("session_count")),
+    }

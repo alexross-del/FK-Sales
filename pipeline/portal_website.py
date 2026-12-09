@@ -1,0 +1,192 @@
+"""
+Portal page GET /website: where website (WooCommerce) sales come from.
+
+Joins the website sales rows with WooCommerce order attribution (source,
+UTM campaign, landing page, device) stored in order_attribution. Google
+Analytics / Search Console figures are added here later.
+"""
+
+from __future__ import annotations
+
+import html
+from collections import defaultdict
+from datetime import date, timedelta
+
+import db
+import portal_ops
+import salesdb
+
+_E = html.escape
+CHANNEL = "woocommerce"
+NOT_LOADED = "Not loaded yet"
+NO_SOURCE = "Unknown"
+
+
+def _orders():
+    """One dict per website order: date, net, and its attribution (if any)."""
+    by_order = {}
+    for r in db.fetch_sales(channel=CHANNEL):
+        o = by_order.setdefault(r["order_id"], {"order_id": r["order_id"], "net": 0.0,
+                                                "date": r["order_date"] or ""})
+        o["net"] += float(r.get("net_amount") or 0)
+        o["date"] = min(o["date"] or r["order_date"], r["order_date"] or o["date"])
+    attr = {a["order_id"]: a for a in salesdb.list_attribution(CHANNEL)}
+    for o in by_order.values():
+        a = attr.get(o["order_id"])
+        o["attr"] = a
+        if a is None:
+            o["group"], o["label"] = NOT_LOADED, NOT_LOADED
+        else:
+            o["group"], o["label"] = a["source_group"] or NO_SOURCE, a["source_label"] or NO_SOURCE
+    return list(by_order.values())
+
+
+def _n(k):
+    return f"{k} order" + ("" if k == 1 else "s")
+
+
+def _money(v):
+    return f"{v:,.0f}"
+
+
+def _months(n=6):
+    d = date.today().replace(day=1)
+    out = []
+    for _ in range(n):
+        out.append(d.strftime("%Y-%m"))
+        d = (d - timedelta(days=1)).replace(day=1)
+    return out[::-1]
+
+
+def _table(head, rows, empty="No data yet."):
+    th = "".join(f"<th{' class=r' if i else ''}>{h}</th>" for i, h in enumerate(head))
+    if not rows:
+        return f"<p class='hint'>{empty}</p>"
+    body = "".join("<tr>" + "".join(f"<td{' class=r' if i else ''}>{c}</td>"
+                                    for i, c in enumerate(r)) + "</tr>" for r in rows)
+    return f"<div class='scroll'><table><tr>{th}</tr>{body}</table></div>"
+
+
+def website_page() -> str:
+    orders = _orders()
+    today = date.today()
+    since90 = (today - timedelta(days=90)).isoformat()
+    recent = [o for o in orders if o["date"] >= since90]
+    known = [o for o in recent if o["group"] not in (NOT_LOADED, NO_SOURCE)]
+    loaded = sum(1 for o in orders if o["attr"] is not None)
+
+    # 1) source group by month (net LKR, order count)
+    months = _months(6)
+    grid = defaultdict(lambda: defaultdict(lambda: [0.0, 0]))
+    for o in orders:
+        m = o["date"][:7]
+        if m in months:
+            grid[o["group"]][m][0] += o["net"]
+            grid[o["group"]][m][1] += 1
+    groups = sorted(grid, key=lambda g: -sum(v[0] for v in grid[g].values()))
+    month_rows = []
+    for g in groups:
+        cells = [f"{_money(grid[g][m][0])}<br><span class='hint'>{_n(grid[g][m][1])}</span>"
+                 if grid[g][m][1] else "-" for m in months]
+        tot = sum(grid[g][m][0] for m in months)
+        n = sum(grid[g][m][1] for m in months)
+        month_rows.append([f"<b>{_E(g)}</b>"] + cells +
+                          [f"<b>{_money(tot)}</b><br><span class='hint'>{_n(n)}</span>"])
+    totals = [sum(grid[g][m][0] for g in grid) for m in months]
+    if groups:
+        month_rows.append(["<b>All website</b>"] + [f"<b>{_money(t)}</b>" for t in totals] +
+                          [f"<b>{_money(sum(totals))}</b>"])
+
+    # 2) detail, last 90 days
+    det = defaultdict(lambda: [0, 0.0])
+    for o in recent:
+        det[o["label"]][0] += 1
+        det[o["label"]][1] += o["net"]
+    tot90 = sum(v[1] for v in det.values()) or 1
+    det_rows = [[_E(k), v[0], _money(v[1]), f"{100 * v[1] / tot90:.0f}%"]
+                for k, v in sorted(det.items(), key=lambda kv: -kv[1][1])]
+
+    # 3) campaigns (UTM), all time
+    camp = defaultdict(lambda: {"n": 0, "net": 0.0, "first": "9999", "last": "", "src": set()})
+    for o in orders:
+        a = o["attr"]
+        if a and a.get("utm_campaign"):
+            c = camp[a["utm_campaign"]]
+            c["n"] += 1
+            c["net"] += o["net"]
+            c["first"] = min(c["first"], o["date"])
+            c["last"] = max(c["last"], o["date"])
+            c["src"].add(a.get("utm_source") or "-")
+    camp_rows = [[_E(k), _E(", ".join(sorted(v["src"]))), v["n"], _money(v["net"]),
+                  f"{_E(v['first'])} to {_E(v['last'])}"]
+                 for k, v in sorted(camp.items(), key=lambda kv: -kv[1]["net"])[:20]]
+
+    # 4) landing pages and devices, last 90 days
+    land = defaultdict(lambda: [0, 0.0])
+    dev = defaultdict(lambda: [0, 0.0])
+    for o in recent:
+        a = o["attr"]
+        if not a or a.get("source_type") in ("", "none"):
+            continue
+        land[a.get("landing_path") or "-"][0] += 1
+        land[a.get("landing_path") or "-"][1] += o["net"]
+        dev[(a.get("device_type") or "unknown").capitalize()][0] += 1
+        dev[(a.get("device_type") or "unknown").capitalize()][1] += o["net"]
+    land_rows = [[_E(k), v[0], _money(v[1])]
+                 for k, v in sorted(land.items(), key=lambda kv: -kv[1][0])[:12]]
+    dev_rows = [[_E(k), v[0], _money(v[1])] for k, v in sorted(dev.items(), key=lambda kv: -kv[1][0])]
+
+    top = max(((g, sum(o["net"] for o in known if o["group"] == g))
+               for g in {o["group"] for o in known}), key=lambda x: x[1], default=("-", 0))
+    stats = (f"<div class='stat'><b>{len(recent)}</b><span>orders, last 90 days</span></div>"
+             f"<div class='stat'><b>{_money(sum(o['net'] for o in recent))}</b>"
+             f"<span>net LKR, last 90 days</span></div>"
+             f"<div class='stat'><b>{(100 * len(known) / len(recent)) if recent else 0:.0f}%</b>"
+             f"<span>of those with a known source</span></div>"
+             f"<div class='stat'><b>{_E(top[0])}</b><span>top source (90 days)</span></div>")
+
+    body = f"""
+<h1>Website</h1>
+<p class='lead'>Where website orders come from, using WooCommerce's order attribution. Net
+sales in LKR, ex VAT, after payment fees. Google Analytics figures will be added here.</p>
+<div id='flash'></div>
+<div class='card'>{stats}
+  <p class='hint'>Sources are recorded automatically for every new order. {loaded} of
+  {len(orders)} website orders have their source loaded. Orders placed before attribution
+  was switched on in WooCommerce show as Unknown.</p>
+  <div class='row'><button class='btn' id='backfill'>Load sources for all past orders</button></div>
+  <div id='bfmsg' class='msg'></div>
+</div>
+<div class='card'><h2>Sales by source, by month</h2>
+  <p class='hint'>Net LKR and order count. "Direct" includes app links with no tag, such as
+  Instagram bio links without UTM parameters.</p>
+  {_table(["Source"] + months + ["6 months"], month_rows)}
+</div>
+<div class='grid2'>
+<div class='card'><h2>Sources in detail (last 90 days)</h2>
+  {_table(["Source", "Orders", "Net LKR", "Share"], det_rows)}</div>
+<div class='card'><h2>Campaigns (UTM tags, all time)</h2>
+  <p class='hint'>Links tagged with utm_campaign, for example an Instagram story link.</p>
+  {_table(["Campaign", "utm_source", "Orders", "Net LKR", "Dates"], camp_rows,
+          "No tagged orders yet. Add utm_source, utm_medium and utm_campaign to links you post.")}
+</div>
+</div>
+<div class='grid2'>
+<div class='card'><h2>Landing pages (last 90 days)</h2>
+  <p class='hint'>The first page of the visit that ended in an order.</p>
+  {_table(["Page", "Orders", "Net LKR"], land_rows)}</div>
+<div class='card'><h2>Devices (last 90 days)</h2>
+  {_table(["Device", "Orders", "Net LKR"], dev_rows)}</div>
+</div>"""
+    script = """
+const bf=document.getElementById('backfill');
+bf.addEventListener('click',async()=>{
+ const m=document.getElementById('bfmsg'),t=bf.textContent; bf.disabled=true;bf.textContent='Loading…';
+ say(m,'Reading every past order from the website; this can take a minute or two.');
+ try{const d=await api('/portal/api/woo/attribution-backfill',{json:{}});
+  flash('Read '+d.orders+' past orders; '+d.with_source+' have a recorded source'+
+   (d.first_with_source?(' (from '+esc(d.first_with_source)+')'):'')+'. ('+d.seconds+' s)');
+  location.reload();}
+ catch(e){say(m,esc(e.message),'bad');bf.disabled=false;bf.textContent=t;}});
+"""
+    return portal_ops._page("Website", "/website", "Website sales", body, script)

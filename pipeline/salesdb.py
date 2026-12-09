@@ -490,3 +490,54 @@ def export_csv_if_local():
         export_csv()
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Website order attribution (where each WooCommerce order came from)
+# ---------------------------------------------------------------------------
+ATTR_COLS = ["order_key", "channel", "order_id", "order_date", "status", "source_type",
+             "source_group", "source_label", "utm_source", "utm_medium", "utm_campaign",
+             "referrer_host", "device_type", "landing_path", "session_pages",
+             "session_count", "updated_at"]
+
+
+def upsert_attribution(rows: list) -> int:
+    """Store attribution rows (from woocommerce.attribution). Orders without any
+    attribution data never overwrite a row that has it."""
+    rows = [r for r in rows or [] if r and r.get("order_id")]
+    if not rows:
+        return 0
+    now = _now()
+    con = db.connect()
+    try:
+        cur = con.cursor()
+        sql = db.upsert_sql("order_attribution", ATTR_COLS, "order_key")
+        n = 0
+        for r in rows:
+            key = f"{r['channel']}:{r['order_id']}"
+            if r.get("source_type") == "none":
+                cur.execute(f"SELECT source_type FROM {T('order_attribution')} "
+                            f"WHERE order_key = {PH}", [key])
+                old = cur.fetchone()
+                if old and old[0] not in (None, "", "none"):
+                    cur.execute(f"UPDATE {T('order_attribution')} SET status = {PH}, "
+                                f"updated_at = {PH} WHERE order_key = {PH}",
+                                [r.get("status", ""), now, key])
+                    continue
+            cur.execute(sql, [key] + [r.get(c) for c in ATTR_COLS[1:-1]] + [now])
+            n += 1
+        con.commit()
+        return n
+    finally:
+        con.close()
+
+
+def list_attribution(channel: str = "woocommerce") -> list:
+    con = db.connect()
+    try:
+        cur = con.cursor()
+        cur.execute(f"SELECT {', '.join(ATTR_COLS)} FROM {T('order_attribution')} "
+                    f"WHERE channel = {PH}", [channel])
+        return [dict(zip(ATTR_COLS, r)) for r in cur.fetchall()]
+    finally:
+        con.close()

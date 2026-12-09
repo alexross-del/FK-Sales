@@ -7,6 +7,7 @@ the portal's Imports / Invoices pages. SQLite by default, or Postgres:
         py -m unittest tests/test_ingest.py
 """
 
+import datetime
 import json
 import os
 import sys
@@ -682,3 +683,102 @@ class DailyCronTest(unittest.TestCase):
         self.assertNotIn("daraz", d)
         self.assertTrue(d["ok"])
         self.assertEqual(self.call("Bearer wrong")[0], 401)
+
+
+def _woo_order(oid, meta=None, status="processing", net="2000", day="2026-12-01"):
+    return {"id": oid, "status": status, "currency": "LKR", "date_paid": None,
+            "date_created": f"{day}T10:00:00", "payment_method_title": "Cash on delivery",
+            "meta_data": [{"id": i, "key": "_wc_order_attribution_" + k, "value": v}
+                          for i, (k, v) in enumerate((meta or {}).items())] +
+                         [{"id": 99, "key": "_billing_phone_hint", "value": "x"}],
+            "line_items": [{"name": "Shampoo", "sku": "FK-SHP-LR-03", "quantity": 1,
+                            "subtotal": net, "total": net, "total_tax": "0"}]}
+
+
+IG = {"source_type": "referral", "utm_source": "l.instagram.com", "utm_medium": "referral",
+      "referrer": "https://l.instagram.com/", "device_type": "Mobile",
+      "session_entry": "https://forestkindbody.com/product/shampoo/?fbclid=abc",
+      "session_pages": "4", "session_count": "1",
+      "user_agent": "Mozilla/5.0 (iPhone)"}
+
+
+class AttributionTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        import woocommerce
+        self.w = woocommerce
+
+    def test_classify(self):
+        c = self.w.classify_source
+        self.assertEqual(c("referral", "l.instagram.com", "referral")[0], "Instagram")
+        self.assertEqual(c("utm", "instagram", "paid_social"), ("Instagram", "Instagram (paid)"))
+        self.assertEqual(c("organic", "google", "organic")[0], "Google search")
+        self.assertEqual(c("utm", "google", "cpc")[0], "Google Ads")
+        self.assertEqual(c("typein", "(direct)", "typein")[0], "Direct")
+        self.assertEqual(c("admin", "", "")[0], "Admin / manual")
+        self.assertEqual(c("referral", "lankapost.com", "referral")[0], "Other websites")
+        self.assertEqual(c("referral", "t.co", "referral")[0], "X / Twitter")
+        self.assertEqual(c("", "", ""), ("Unknown", "Unknown"))
+
+    def test_parse_keeps_only_marketing_fields(self):
+        a = self.w.attribution(_woo_order(700, IG))
+        self.assertEqual((a["source_group"], a["landing_path"], a["session_pages"],
+                          a["device_type"]), ("Instagram", "/product/shampoo/", 4, "Mobile"))
+        self.assertNotIn("user_agent", a)
+        self.assertNotIn("fbclid", str(a))
+        self.assertEqual(self.w.attribution(_woo_order(701))["source_type"], "none")
+
+    def test_upsert_never_loses_a_known_source(self):
+        salesdb.upsert_attribution([self.w.attribution(_woo_order(700, IG))])
+        salesdb.upsert_attribution([self.w.attribution(_woo_order(700, status="completed"))])
+        [a] = salesdb.list_attribution()
+        self.assertEqual((a["source_group"], a["status"]), ("Instagram", "completed"))
+
+    def test_webhook_stores_attribution(self):
+        import base64, hashlib, hmac, imports
+        os.environ["WOO_WEBHOOK_SECRET"] = "whsec"
+        raw = json.dumps(_woo_order(702, IG)).encode()
+        sig = base64.b64encode(hmac.new(b"whsec", raw, hashlib.sha256).digest()).decode()
+        st, d = imports.woo_webhook({"X-WC-Webhook-Signature": sig}, raw)
+        self.assertEqual(d["added"], 1)
+        self.assertEqual(salesdb.list_attribution()[0]["order_id"], "702")
+
+    def test_backfill_reads_all_orders_and_leaves_sales_alone(self):
+        os.environ.update(WOO_BASE_URL="https://shop.example", WOO_CONSUMER_KEY="ck",
+                          WOO_CONSUMER_SECRET="cs")
+        seen = {}
+        orig = self.w.fetch_orders
+
+        def fake(cfg):
+            seen.update(cfg)
+            return [_woo_order(800, IG), _woo_order(801), _woo_order(802, IG, "cancelled")]
+        self.w.fetch_orders = fake
+        try:
+            import imports
+            r = imports.backfill_woo_attribution()
+        finally:
+            self.w.fetch_orders = orig
+            for k in ("WOO_BASE_URL", "WOO_CONSUMER_KEY", "WOO_CONSUMER_SECRET"):
+                os.environ.pop(k, None)
+        self.assertEqual(seen["statuses"], ["any"])
+        self.assertIsNone(seen.get("after"))
+        self.assertIn("meta_data", seen["fields"])
+        self.assertEqual((r["orders"], r["with_source"]), (3, 2))
+        self.assertEqual(db.fetch_sales(), [])            # attribution only
+
+    def test_website_page(self):
+        import base64, hashlib, hmac, imports, portal_website
+        os.environ["WOO_WEBHOOK_SECRET"] = "whsec"
+        today = datetime.date.today().isoformat()
+        for o in (_woo_order(900, IG, day=today), _woo_order(901, day=today),
+                  _woo_order(902, {"source_type": "utm", "utm_source": "instagram",
+                                   "utm_medium": "social", "utm_campaign": "dec-launch"},
+                             day=today)):
+            raw = json.dumps(o).encode()
+            sig = base64.b64encode(hmac.new(b"whsec", raw, hashlib.sha256).digest()).decode()
+            imports.woo_webhook({"X-WC-Webhook-Signature": sig}, raw)
+        page = portal_website.website_page()
+        self.assertIn("Instagram", page)
+        self.assertIn("dec-launch", page)
+        self.assertIn("/product/shampoo/", page)
+        self.assertIn("67%", page)                        # 2 of 3 with a known source

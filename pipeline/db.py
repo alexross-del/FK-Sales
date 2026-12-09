@@ -43,7 +43,7 @@ _NUMERIC = {"quantity", "gross_amount", "tax", "discount", "fees", "net_amount"}
 
 TABLES = ["sales_lines", "stores", "pos_terminals", "pos_sales", "pos_health",
           "invoice_counter", "invoice_ledger", "sku_map", "unmapped_skus",
-          "settings", "import_log"]
+          "settings", "import_log", "order_attribution"]
 
 
 def T(name: str) -> str:
@@ -140,6 +140,13 @@ def _ddl():
         # small JSON settings (payment fees, Daraz tokens, seeding marker)
         f"""CREATE TABLE IF NOT EXISTS {T('settings')} (
   key text PRIMARY KEY, value text, updated_at text
+)""",
+        # where a website order came from (WooCommerce order attribution; no customer data)
+        f"""CREATE TABLE IF NOT EXISTS {T('order_attribution')} (
+  order_key text PRIMARY KEY, channel text, order_id text, order_date text, status text,
+  source_type text, source_group text, source_label text, utm_source text,
+  utm_medium text, utm_campaign text, referrer_host text, device_type text,
+  landing_path text, session_pages {i}, session_count {i}, updated_at text
 )""",
         # one row per import/sync run (no file contents, no customer data)
         f"""CREATE TABLE IF NOT EXISTS {T('import_log')} (

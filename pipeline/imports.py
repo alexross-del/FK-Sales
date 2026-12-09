@@ -101,7 +101,21 @@ def commit_upload(name: str, data: bytes) -> dict:
     record_unmapped(channel, unmapped)
     if channel == "woocommerce":
         salesdb.apply_payment_fees(salesdb.get_payment_fees())
+        _store_attribution_from_json(data)
     return _result(name, channel, lines, unmapped, excluded, res)
+
+
+def _store_attribution_from_json(data: bytes) -> int:
+    import json
+    import woocommerce
+    try:
+        orders = json.loads(data)
+    except ValueError:
+        return 0
+    if isinstance(orders, dict):
+        orders = orders.get("orders") or [orders]
+    return salesdb.upsert_attribution([woocommerce.attribution(o) for o in orders
+                                       if isinstance(o, dict)])
 
 
 # ---------------------------------------------------------------------------
@@ -144,11 +158,38 @@ def sync_woocommerce(days: int | None = None, source: str = "API sync") -> dict:
                                        f"last {cfg['days_back']} days)")
     record_unmapped("woocommerce", unmapped)
     salesdb.apply_payment_fees(salesdb.get_payment_fees())
+    salesdb.upsert_attribution([woocommerce.attribution(o) for o in orders])
     paid_ids = {str(o.get("id")) for o in orders} - {str(u[0]) for u in unpaid}
     waiting = [{"id": str(oid), "status": st} for oid, st in unpaid][:20]
     return {**_result("API", "woocommerce", lines, unmapped, len(unpaid), res),
             "orders": len(orders), "paid_orders": len(paid_ids), "not_paid": waiting,
             "seconds": round(time.time() - t0, 1)}
+
+
+def backfill_woo_attribution() -> dict:
+    """Read the source of every past website order (all statuses, all dates) and store
+    it. Only attribution is written; sales rows are not touched."""
+    import woocommerce
+    cfg = woocommerce.env_config()
+    if not cfg:
+        raise ImportError_("WooCommerce is not configured.")
+    cfg.update(days_back=None, after=None, attempts=2, statuses=["any"],
+               fields=["id", "status", "date_created", "date_paid", "meta_data"])
+    t0 = time.time()
+    try:
+        orders = woocommerce.fetch_orders(cfg)
+    except Exception as e:
+        raise ImportError_(f"Could not read past orders from the website "
+                           f"({getattr(e, 'code', None) or type(e).__name__}).") from None
+    rows = [woocommerce.attribution(o) for o in orders]
+    stored = salesdb.upsert_attribution(rows)
+    with_data = sum(1 for r in rows if r and r["source_type"] not in ("", "none"))
+    first = min((r["order_date"] for r in rows if r and r["source_type"] not in ("", "none")
+                 and r["order_date"]), default="")
+    salesdb.log_sync("woocommerce", f"attribution backfill: {len(orders)} orders, "
+                                    f"{with_data} with a source")
+    return {"ok": True, "orders": len(orders), "with_source": with_data, "stored": stored,
+            "first_with_source": first, "seconds": round(time.time() - t0, 1)}
 
 
 def daraz_auth_url() -> str | None:
@@ -253,6 +294,11 @@ def woo_webhook(headers, raw: bytes) -> tuple:
     import woocommerce
     oid = str(order["id"])
     status = (order.get("status") or "").lower()
+    try:
+        salesdb.upsert_attribution([woocommerce.attribution(order)])
+    except Exception:          # attribution is extra; never block the sale itself
+        import traceback
+        traceback.print_exc()
     if status in WOO_DROP_STATUSES:
         n = salesdb.remove_order("woocommerce", oid, f"woocommerce webhook: order {oid} {status}")
         return 200, {"ok": True, "order": oid, "status": status, "removed": n}
