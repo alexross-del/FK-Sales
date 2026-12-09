@@ -74,13 +74,58 @@ MEDIUMS = [("social", "Post, story or bio (unpaid)"), ("paid_social", "Boosted p
            ("email", "Email"), ("referral", "Another website or partner")]
 
 
+_HELP = """<style>
+.qbtn{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;
+  margin-left:8px;border-radius:50%;border:1px solid var(--line);background:var(--surface-2);
+  color:var(--ink);font:700 13px "DM Sans",system-ui,sans-serif;cursor:pointer;
+  vertical-align:middle;padding:0}
+.qbtn:hover,.qbtn:focus-visible{border-color:var(--accent);color:var(--accent)}
+dialog.help{max-width:560px;width:calc(100% - 32px);border:1px solid var(--line);
+  border-radius:16px;padding:22px 24px;background:var(--surface);color:var(--ink);
+  box-shadow:var(--shadow)}
+dialog.help::backdrop{background:rgba(20,14,28,.45)}
+dialog.help h3{margin:0 0 8px;font-size:19px}
+dialog.help p,dialog.help li{font-size:14px;line-height:1.5}
+dialog.help ol{padding-left:20px;margin:8px 0}
+dialog.help code{background:var(--surface-2);padding:1px 5px;border-radius:5px;
+  white-space:nowrap}
+dialog.help .x{float:right;margin:-6px -8px 0 0}
+</style>
+<dialog class='help' id='lbhelp' aria-labelledby='lbhelpt'>
+  <button class='btn x' type='button' id='lbhelpx' aria-label='Close'>&times;</button>
+  <h3 id='lbhelpt'>What is a tagged link?</h3>
+  <p>A tagged link is a normal website link with a few labels added to the end. When
+  someone taps it and then orders, the website saves the labels with the order, so this
+  page can show which post, story or boost the sale came from.</p>
+  <p>Without a tag, a tap from the Instagram app usually arrives with no source and is
+  counted as <b>Direct</b>.</p>
+  <ol>
+    <li><b>Where it's posted</b> (utm_source): Instagram, Facebook and so on.</li>
+    <li><b>Type</b> (utm_medium): unpaid post, story or bio; or a boosted post or ad.</li>
+    <li><b>Campaign name</b> (utm_campaign): one name per push, for example
+      <code>curl-club-dec</code>. Reuse the same name for every link in that push.</li>
+    <li><b>Variant</b> (utm_content, optional): to tell two links in the same push apart,
+      for example <code>story-1</code> and <code>story-2</code>.</li>
+  </ol>
+  <p><b>Where to put the link:</b> the Instagram bio, story link stickers, the website
+  button on a boost, WhatsApp messages and emails. Plain post captions cannot hold a
+  clickable link.</p>
+  <p><b>For a boost</b> in Meta Ads Manager, paste only the part after the <code>?</code>
+  into the "URL parameters" box.</p>
+  <p class='hint'>A customer who taps on their phone but orders later on a laptop, or who
+  blocks tracking, will not be credited. Treat the numbers as a minimum.</p>
+</dialog>
+"""
+
+
 def _link_builder(campaigns) -> str:
     src = "".join(f"<option value='{v}'>{l}</option>" for v, l in SOURCES)
     src += "<option value='_other'>Other…</option>"
     med = "".join(f"<option value='{v}'>{l}</option>" for v, l in MEDIUMS)
     dl = "".join(f"<option value='{_E(c)}'>" for c in campaigns)
     return f"""
-<div class='card'><h2>Link builder</h2>
+{_HELP}<div class='card'><h2>Link builder<button class='qbtn' type='button' id='lbhelpbtn'
+  aria-label='How tagged links work' title='How tagged links work'>?</button></h2>
   <p class='hint'>Make a tagged link for a post, story, bio or boost, so orders from it are
   credited in the tables below. Lower case and hyphens only; spaces are converted.</p>
   <div class='row'>
@@ -109,20 +154,22 @@ _LB_JS = r"""
 (function(){
  const $=id=>document.getElementById(id);
  const slug=v=>String(v||'').toLowerCase().trim().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,60);
+ let touched=false;
  function build(){
   const m=$('lbmsg'); m.textContent=''; m.className='msg';
+  const warn=(el,t,c)=>touched?say(el,t,c):null;
   $('lbotherw').style.display=$('lbsrc').value==='_other'?'':'none';
   let url;
   try{ let raw=$('lbpage').value.trim(); if(!/^https?:\/\//i.test(raw)) raw='https://'+raw;
-       url=new URL(raw);}catch(e){ $('lbout').value=''; return say(m,'Enter a page address.','bad'); }
+       url=new URL(raw);}catch(e){ $('lbout').value=''; return warn(m,'Enter a page address.','bad'); }
   const host=url.hostname.replace(/^www\./,'');
-  if(host!=='forestkindbody.com'){ $('lbout').value=''; return say(m,'Use a forestkindbody.com page.','bad'); }
+  if(host!=='forestkindbody.com'){ $('lbout').value=''; return warn(m,'Use a forestkindbody.com page.','bad'); }
   url.protocol='https:';
   [...url.searchParams.keys()].filter(k=>k.startsWith('utm_')).forEach(k=>url.searchParams.delete(k));
   const src=$('lbsrc').value==='_other'?slug($('lbother').value):$('lbsrc').value;
   const camp=slug($('lbcamp').value), content=slug($('lbcontent').value);
-  if(!src){ $('lbout').value=''; return say(m,'Enter the other source.','bad'); }
-  if(!camp){ $('lbout').value=''; return say(m,'Enter a campaign name.','bad'); }
+  if(!src){ $('lbout').value=''; return warn(m,'Enter the other source.','bad'); }
+  if(!camp){ $('lbout').value=''; return warn(m,'Enter a campaign name.','bad'); }
   url.searchParams.set('utm_source',src);
   url.searchParams.set('utm_medium',$('lbmed').value);
   url.searchParams.set('utm_campaign',camp);
@@ -131,13 +178,18 @@ _LB_JS = r"""
   $('lbout').value=url.toString();
  }
  ['lbpage','lbsrc','lbother','lbmed','lbcamp','lbcontent'].forEach(id=>{
-  $(id).addEventListener('input',build); $(id).addEventListener('change',build);});
+  const go=()=>{touched=true;build();};
+  $(id).addEventListener('input',go); $(id).addEventListener('change',go);});
  $('lbcopy').addEventListener('click',async()=>{
-  build(); const v=$('lbout').value; if(!v) return;
+  touched=true; build(); const v=$('lbout').value; if(!v) return;
   try{ await navigator.clipboard.writeText(v); say($('lbmsg'),'Copied.','good'); }
   catch(e){ $('lbout').select(); say($('lbmsg'),'Press Ctrl+C to copy the selected link.'); }
  });
  build();
+ const dlg=$('lbhelp');
+ $('lbhelpbtn').addEventListener('click',()=>{ if(dlg.showModal) dlg.showModal(); else dlg.setAttribute('open',''); });
+ $('lbhelpx').addEventListener('click',()=>dlg.close());
+ dlg.addEventListener('click',e=>{ if(e.target===dlg) dlg.close(); });
 })();
 """
 

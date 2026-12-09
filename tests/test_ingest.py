@@ -789,5 +789,6 @@ class LinkBuilderTest(unittest.TestCase):
         _reset()
         import portal_website
         page = portal_website.website_page()
-        for needle in ("Link builder", "id='lbout'", "paid_social", "utm_campaign"):
+        for needle in ("Link builder", "id='lbout'", "paid_social", "utm_campaign",
+                       "id='lbhelpbtn'", "What is a tagged link?"):
             self.assertIn(needle, page)
