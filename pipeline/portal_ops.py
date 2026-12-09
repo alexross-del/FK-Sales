@@ -147,7 +147,9 @@ def imports_page() -> str:
                    f"<div class='row'><input id='dzcode' placeholder='code' style='width:260px'>"
                    f"<button class='btn' id='dzsave'>Save code</button></div>")
     else:
-        dz_html = "<p class='hint'>Authorised. Pulls the last 30 days.</p>"
+        dz_html = ("<p class='hint'>Authorised. The button pulls the last 30 days; this also "
+                   "runs automatically every day at 06:00 (Colombo), which keeps the Daraz "
+                   "authorisation from expiring.</p>")
 
     seed_note = "" if seeded else (
         "<div class='note' style='color:#b3261e'>The database has not been seeded with the "

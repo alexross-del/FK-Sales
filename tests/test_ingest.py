@@ -638,3 +638,47 @@ class WooSyncReportTest(unittest.TestCase):
         self.assertIn("on-hold", seen["statuses"])
         self.assertEqual(r["added"], 3)                       # paid, unmarked COD, on-hold
         self.assertEqual(r["not_paid"], [])
+
+
+class DailyCronTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        os.environ["CRON_SECRET"] = "cronsecret123"
+        import imports
+        self.imp = imports
+        self.orig = (imports.sync_woocommerce, imports.sync_daraz, imports.daraz_status)
+
+    def tearDown(self):
+        (self.imp.sync_woocommerce, self.imp.sync_daraz, self.imp.daraz_status) = self.orig
+        os.environ.pop("CRON_SECRET", None)
+
+    def call(self, auth="Bearer cronsecret123"):
+        import pos_http
+        return pos_http.handle("GET", "/api/cron/daily-sync", {"Authorization": auth},
+                               lambda n: b"")
+
+    def test_runs_both_and_isolates_failures(self):
+        ok = {"ok": True, "orders": 2, "added": 1, "replaced": 0, "skipped": 1}
+        seen = []
+        self.imp.sync_woocommerce = lambda **k: (seen.append(("woo", k)), ok)[1]
+
+        def dz(**k):
+            seen.append(("daraz", k))
+            raise self.imp.ImportError_("Daraz sync failed: boom")
+        self.imp.sync_daraz = dz
+        self.imp.daraz_status = lambda: {"authorised": True}
+        st, d = self.call()
+        self.assertEqual(st, 200)
+        self.assertEqual(d["woocommerce"]["added"], 1)
+        self.assertEqual(d["daraz"], {"ok": False, "error": "Daraz sync failed: boom"})
+        self.assertFalse(d["ok"])
+        self.assertEqual([s[0] for s in seen], ["woo", "daraz"])
+
+    def test_daraz_skipped_when_not_authorised_and_secret_required(self):
+        self.imp.sync_woocommerce = lambda **k: {"ok": True, "orders": 0, "added": 0,
+                                                 "replaced": 0, "skipped": 0}
+        self.imp.daraz_status = lambda: {"authorised": False}
+        st, d = self.call()
+        self.assertNotIn("daraz", d)
+        self.assertTrue(d["ok"])
+        self.assertEqual(self.call("Bearer wrong")[0], 401)

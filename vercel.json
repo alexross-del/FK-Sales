@@ -17,7 +17,7 @@
   ],
   "crons": [
     {
-      "path": "/api/cron/woo-sync",
+      "path": "/api/cron/daily-sync",
       "schedule": "30 0 * * *"
     }
   ]

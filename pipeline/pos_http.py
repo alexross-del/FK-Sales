@@ -66,21 +66,28 @@ def handle(method: str, path: str, headers: dict, read_body) -> tuple:
     if path == "/api" and method == "GET":
         return 200, {"ok": True, "service": "fk-sales-portal",
                      "endpoints": sorted(list(ROUTES) + ["/api/woo/webhook"])}
-    if path == "/api/cron/woo-sync":
-        # Vercel Cron: GET with "Authorization: Bearer $CRON_SECRET"
+    if path in ("/api/cron/daily-sync", "/api/cron/woo-sync"):
+        # Vercel Cron: GET with "Authorization: Bearer $CRON_SECRET". Website and Daraz
+        # run independently, so one failing does not stop the other.
         secret = os.environ.get("CRON_SECRET", "")
         got = (headers.get("Authorization") or "").removeprefix("Bearer ").strip()
         if not secret or not hmac.compare_digest(got, secret):
             return 401, {"ok": False, "error": "unauthorised"}
         import imports
-        try:
-            r = imports.sync_woocommerce(days=14, source="daily sync")
-            return 200, {k: r[k] for k in ("ok", "orders", "added", "replaced", "skipped")}
-        except imports.ImportError_ as e:
-            return 200, {"ok": False, "error": str(e)}
-        except Exception:
-            traceback.print_exc()
-            return 503, {"ok": False, "error": "temporary server error"}
+        out = {}
+        jobs = [("woocommerce", lambda: imports.sync_woocommerce(days=14, source="daily sync"))]
+        if imports.daraz_status().get("authorised"):
+            jobs.append(("daraz", lambda: imports.sync_daraz(source="daily sync")))
+        for name, job in jobs:
+            try:
+                r = job()
+                out[name] = {k: r[k] for k in ("ok", "orders", "added", "replaced", "skipped")}
+            except imports.ImportError_ as e:
+                out[name] = {"ok": False, "error": str(e)}
+            except Exception:
+                traceback.print_exc()
+                out[name] = {"ok": False, "error": "temporary server error"}
+        return 200, {"ok": all(v.get("ok") for v in out.values()), **out}
     if path == "/api/woo/webhook":
         if method != "POST":
             return 405, {"ok": False, "error": "method not allowed"}

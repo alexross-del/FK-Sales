@@ -189,7 +189,7 @@ def daraz_exchange_code(code: str) -> dict:
     return {"ok": True}
 
 
-def sync_daraz() -> dict:
+def sync_daraz(source: str = "API sync") -> dict:
     import daraz
     cfg = daraz.load_config()
     if not cfg:
@@ -206,7 +206,7 @@ def sync_daraz() -> dict:
     except Exception as e:
         salesdb.log_sync("daraz", f"API sync FAILED: {type(e).__name__}")
         raise ImportError_(f"Daraz sync failed: {e}") from None
-    res = salesdb.ingest(lines, source=f"daraz API ({len(orders)} orders, "
+    res = salesdb.ingest(lines, source=f"daraz {source} ({len(orders)} orders, "
                                        f"last {cfg.get('days_back', 60)} days)")
     record_unmapped("daraz", unmapped)
     return {**_result("API", "daraz", lines, unmapped, len(skipped), res),
