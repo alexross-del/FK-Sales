@@ -12,7 +12,10 @@ import html
 from collections import defaultdict
 from datetime import date, timedelta
 
+import json
+
 import db
+import imports
 import portal_ops
 import salesdb
 
@@ -118,7 +121,7 @@ dialog.help .x{float:right;margin:-6px -8px 0 0}
 """
 
 
-def _link_builder(campaigns) -> str:
+def _link_builder(campaigns, pages=None) -> str:
     src = "".join(f"<option value='{v}'>{l}</option>" for v, l in SOURCES)
     src += "<option value='_other'>Other…</option>"
     med = "".join(f"<option value='{v}'>{l}</option>" for v, l in MEDIUMS)
@@ -129,9 +132,14 @@ def _link_builder(campaigns) -> str:
   <p class='hint'>Make a tagged link for a post, story, bio or boost, so orders from it are
   credited in the tables below. Lower case and hyphens only; spaces are converted.</p>
   <div class='row'>
-    <label style='flex:1 1 320px'>Page on the website
-      <input id='lbpage' value='{SITE}/' style='width:100%'></label>
+    <label style='flex:1 1 300px'>Pick a page
+      <select id='lbpick' style='width:100%'><option value=''>Loading the shop's pages…</option>
+      </select></label>
+    <label style='flex:2 1 340px'>Page address (or type your own)
+      <input id='lbpage' value='{SITE}/shop/' style='width:100%'></label>
   </div>
+  <div class='hint' id='lbpickmsg' style='margin-top:6px'></div>
+  <script type='application/json' id='lbpages'>{json.dumps(pages or None).replace("</", "<\\/")}</script>
   <div class='row'>
     <label>Where it's posted<select id='lbsrc'>{src}</select></label>
     <label id='lbotherw' style='display:none'>Other source<input id='lbother' placeholder='e.g. partner-blog'></label>
@@ -186,6 +194,44 @@ _LB_JS = r"""
   catch(e){ $('lbout').select(); say($('lbmsg'),'Press Ctrl+C to copy the selected link.'); }
  });
  build();
+ // page picker: shop, categories, then products grouped by top-level category
+ const pick=$('lbpick');
+ function opt(v,t){const o=document.createElement('option');o.value=v;o.textContent=t;return o;}
+ function fill(p){
+  pick.innerHTML='';
+  if(!p||!p.categories){pick.appendChild(opt('','(could not load the shop pages)'));return;}
+  pick.appendChild(opt('','Choose a page…'));
+  pick.appendChild(opt(p.shop,'Shop (all products)'));
+  const cats=p.categories, byId={}; cats.forEach(c=>byId[c.id]=c);
+  const top=c=>{let x=c,g=0;while(x&&x.parent&&byId[x.parent]&&g<10){x=byId[x.parent];g++;}return x;};
+  const tops=cats.filter(c=>!c.parent||!byId[c.parent]).sort((a,b)=>a.name.localeCompare(b.name));
+  const cg=document.createElement('optgroup'); cg.label='Categories';
+  const addCat=(c,depth)=>{cg.appendChild(opt(c.link,'\u00a0\u00a0'.repeat(depth)+c.name+' ('+c.count+')'));
+    cats.filter(k=>k.parent===c.id).sort((a,b)=>a.name.localeCompare(b.name)).forEach(k=>addCat(k,depth+1));};
+  tops.forEach(c=>addCat(c,0)); pick.appendChild(cg);
+  const groups={};
+  (p.products||[]).forEach(pr=>{
+    const t=(pr.cats||[]).map(id=>byId[id]).filter(Boolean).map(top)[0];
+    const k=t?t.name:'Other'; (groups[k]=groups[k]||[]).push(pr);});
+  Object.keys(groups).sort((a,b)=>a==='Other'?1:b==='Other'?-1:a.localeCompare(b)).forEach(k=>{
+    const g=document.createElement('optgroup'); g.label=k+' products';
+    groups[k].sort((a,b)=>a.name.localeCompare(b.name)).forEach(pr=>g.appendChild(opt(pr.link,pr.name)));
+    pick.appendChild(g);});
+  $('lbpickmsg').innerHTML='Pages from the website as of '+esc((p.fetched_at||'').slice(0,10))+
+    '. <a href="#" id="lbrefresh">Refresh list</a>';
+  $('lbrefresh').addEventListener('click',e=>{e.preventDefault();refresh();});
+ }
+ async function refresh(){
+  $('lbpickmsg').textContent='Reading the shop\u2019s categories and products…';
+  try{const d=await api('/portal/api/woo/pages/refresh',{json:{}}); fill(d);}
+  catch(e){ $('lbpickmsg').textContent='Could not read the shop pages ('+e.message+'). Type the address instead.';
+    if(!pick.options.length||!pick.value) {pick.innerHTML='';pick.appendChild(opt('','(type the address instead)'));} }
+ }
+ pick.addEventListener('change',()=>{ if(pick.value){ $('lbpage').value=pick.value; touched=true; build(); }});
+ let cached=null; try{cached=JSON.parse($('lbpages').textContent);}catch(e){}
+ const stale=!cached||!cached.fetched_at||(Date.now()-Date.parse(cached.fetched_at))>7*864e5;
+ if(cached) fill(cached);
+ if(stale) refresh();
  const dlg=$('lbhelp');
  $('lbhelpbtn').addEventListener('click',()=>{ if(dlg.showModal) dlg.showModal(); else dlg.setAttribute('open',''); });
  $('lbhelpx').addEventListener('click',()=>dlg.close());
@@ -284,7 +330,7 @@ sales in LKR, ex VAT, after payment fees. Google Analytics figures will be added
   <div class='row'><button class='btn' id='backfill'>Load sources for all past orders</button></div>
   <div id='bfmsg' class='msg'></div>
 </div>
-{_link_builder(sorted(camp))}
+{_link_builder(sorted(camp), imports.site_pages())}
 <div class='card'><h2>Sales by source, by month</h2>
   <p class='hint'>Net LKR and order count. "Direct" includes app links with no tag, such as
   Instagram bio links without UTM parameters.</p>

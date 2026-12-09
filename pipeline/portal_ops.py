@@ -510,6 +510,8 @@ def api(method: str, path: str, query: dict, body_json, raw: bytes | None) -> di
         return imports.commit_upload(query.get("name", ""), raw or b"")
     if method == "POST" and path == "/portal/api/sync/woocommerce":
         return imports.sync_woocommerce()
+    if method == "POST" and path == "/portal/api/woo/pages/refresh":
+        return imports.refresh_site_pages()
     if method == "POST" and path == "/portal/api/woo/attribution-backfill":
         return imports.backfill_woo_attribution()
     if method == "POST" and path == "/portal/api/sync/daraz":

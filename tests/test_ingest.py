@@ -792,3 +792,43 @@ class LinkBuilderTest(unittest.TestCase):
         for needle in ("Link builder", "id='lbout'", "paid_social", "utm_campaign",
                        "id='lbhelpbtn'", "What is a tagged link?"):
             self.assertIn(needle, page)
+
+
+class SitePagesTest(unittest.TestCase):
+    def test_fetch_and_cache(self):
+        _reset()
+        import woocommerce, imports
+        os.environ.update(WOO_BASE_URL="https://shop.example", WOO_CONSUMER_KEY="ck",
+                          WOO_CONSUMER_SECRET="cs")
+        calls = []
+
+        def fake_get(url, *a, **k):
+            calls.append(url)
+            hdr = {"X-WP-TotalPages": "1"}
+            if "/wc/v3/products/categories" in url:
+                return [{"id": 1, "name": "Hair", "slug": "hair", "parent": 0, "count": 5},
+                        {"id": 2, "name": "Curly &amp; Coily", "slug": "curly", "parent": 1,
+                         "count": 2},
+                        {"id": 3, "name": "Uncategorized", "slug": "uncategorized",
+                         "parent": 0, "count": 1}], hdr
+            if "/wp/v2/product_cat" in url:
+                return [{"id": 1, "link": "https://shop.example/shop/hair/"}], hdr
+            if "/wc/v3/products" in url:
+                return [{"id": 9, "name": "Curl Club Set",
+                         "permalink": "https://shop.example/product/curl-club-set/",
+                         "categories": [{"id": 2}]}], hdr
+            return [], hdr
+        orig = woocommerce._get
+        woocommerce._get = fake_get
+        try:
+            r = imports.refresh_site_pages()
+        finally:
+            woocommerce._get = orig
+            for k in ("WOO_BASE_URL", "WOO_CONSUMER_KEY", "WOO_CONSUMER_SECRET"):
+                os.environ.pop(k, None)
+        cats = {c["name"]: c["link"] for c in r["categories"]}
+        self.assertEqual(cats, {"Hair": "https://shop.example/shop/hair/",
+                                "Curly & Coily": "https://shop.example/product-category/hair/curly/"})
+        self.assertEqual(r["products"][0]["cats"], [2])
+        self.assertEqual(imports.site_pages()["shop"], "https://shop.example/shop/")
+        self.assertTrue(all("status=publish" in u for u in calls if "/wc/v3/products?" in u))

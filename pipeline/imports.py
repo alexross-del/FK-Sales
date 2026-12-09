@@ -192,6 +192,29 @@ def backfill_woo_attribution() -> dict:
             "first_with_source": first, "seconds": round(time.time() - t0, 1)}
 
 
+SITE_PAGES_KEY = "woo_site_pages"
+
+
+def site_pages() -> dict | None:
+    return salesdb.get_setting(SITE_PAGES_KEY)
+
+
+def refresh_site_pages() -> dict:
+    """Read the shop's categories and products (for the link builder) and cache them."""
+    import woocommerce
+    cfg = woocommerce.env_config()
+    if not cfg:
+        raise ImportError_("WooCommerce is not configured.")
+    try:
+        pages = woocommerce.fetch_site_pages(cfg)
+    except Exception as e:
+        raise ImportError_(f"Could not read the shop's pages "
+                           f"({getattr(e, 'code', None) or type(e).__name__}).") from None
+    pages["fetched_at"] = salesdb._now()
+    salesdb.set_setting(SITE_PAGES_KEY, pages)
+    return {"ok": True, **pages}
+
+
 def daraz_auth_url() -> str | None:
     import urllib.parse
     import daraz

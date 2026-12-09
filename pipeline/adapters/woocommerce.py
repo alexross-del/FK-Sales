@@ -486,3 +486,62 @@ def attribution(order: dict):
         "session_pages": _int(meta.get("session_pages")),
         "session_count": _int(meta.get("session_count")),
     }
+
+
+# ---------------------------------------------------------------------------
+# Shop pages for the portal's link builder: categories and published products,
+# with their real addresses (no customer data involved).
+# ---------------------------------------------------------------------------
+def _all_pages(cfg, path, params):
+    base = cfg["base_url"].rstrip("/")
+    out, page = [], 1
+    while True:
+        q = dict(params, per_page="100", page=str(page))
+        batch, headers = _get(f"{base}{path}?" + urllib.parse.urlencode(q),
+                              cfg["consumer_key"], cfg["consumer_secret"], attempts=2,
+                              extra_headers=cfg.get("extra_headers"),
+                              origin_ip=cfg.get("origin_ip"))
+        if not isinstance(batch, list) or not batch:
+            break
+        out.extend(batch)
+        if page >= int(headers.get("X-WP-TotalPages", page) or page) or page >= 20:
+            break
+        page += 1
+    return out
+
+
+def fetch_site_pages(cfg) -> dict:
+    base = cfg["base_url"].rstrip("/")
+    cats = _all_pages(cfg, "/wp-json/wc/v3/products/categories",
+                      {"hide_empty": "true", "_fields": "id,name,slug,parent,count"})
+    links = {}
+    try:      # the category's real address (WordPress knows the permalink base)
+        for c in _all_pages(cfg, "/wp-json/wp/v2/product_cat", {"_fields": "id,link"}):
+            links[c.get("id")] = c.get("link")
+    except Exception:  # noqa: BLE001 - fall back to WooCommerce's default address
+        pass
+    by_id = {c["id"]: c for c in cats}
+
+    def default_link(c):
+        slugs, cur, guard = [], c, 0
+        while cur and guard < 10:
+            slugs.insert(0, cur.get("slug") or "")
+            cur = by_id.get(cur.get("parent"))
+            guard += 1
+        return f"{base}/product-category/{'/'.join(slugs)}/"
+
+    categories = [{"id": c["id"], "name": html_unescape(c.get("name") or ""),
+                   "parent": c.get("parent") or 0, "count": c.get("count") or 0,
+                   "link": links.get(c["id"]) or default_link(c)}
+                  for c in cats if (c.get("slug") or "") != "uncategorized"]
+    prods = _all_pages(cfg, "/wp-json/wc/v3/products",
+                       {"status": "publish", "_fields": "id,name,permalink,categories"})
+    products = [{"name": html_unescape(p.get("name") or ""), "link": p.get("permalink") or "",
+                 "cats": [c.get("id") for c in p.get("categories") or []]}
+                for p in prods if p.get("permalink")]
+    return {"shop": f"{base}/shop/", "categories": categories, "products": products}
+
+
+def html_unescape(s: str) -> str:
+    import html as _h
+    return _h.unescape(s)
