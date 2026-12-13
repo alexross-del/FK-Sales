@@ -586,7 +586,7 @@ class PosSalePageTest(unittest.TestCase):
         self.assertIn("5,000.00", sp)
         self.assertIn("1202", sp)                         # linked return
         rp = portal.sale_page(self.pos.sale_uid("FK-CMB-01", "T1", "1202"))
-        self.assertIn("Original sale", rp)
+        self.assertIn("Original invoice", rp)
         self.assertIsNone(portal.sale_page("nope"))
 
     def test_route_needs_login(self):
@@ -855,3 +855,67 @@ class ShopSectionsTest(unittest.TestCase):
             self.skipTest("no saved shop page")
         self.assertEqual(woocommerce.shop_sections(open(f[0], encoding="utf-8").read()),
                          woocommerce.SHOP_SECTIONS)
+
+
+class InvoiceIdTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        os.environ.update(FK_PORTAL_PASSWORD="correct-horse-battery", FK_ADMIN_TOKEN="admintoken123")
+        import pos
+        self.pos = pos
+        key = "Bearer " + pos.create_key("FK-CMB-01", "T1")
+        item = [{"sku": "FK-HM-WB-10", "name": "Wash Bar", "qty": 1, "unit_price": 1500.0,
+                 "line_total": 1500.0}]
+        base = {"business_date": "2026-12-12", "sale_time": "2026-12-12T11:00:00+05:30",
+                "tax_total": 228.81, "total": 1500.0, "items": item,
+                "payments": [{"method": "Cash", "amount": 1500.0}]}
+        sales = [dict(base, sale_id="1301", receipt_no="POS 1301", status="Sale"),
+                 dict(base, sale_id="1302", receipt_no="POS 1302", status="Sale"),
+                 dict(base, sale_id="1301-ret", status="Return", original_sale_id="1301"),
+                 {"sale_id": "1302-void", "status": "Void", "original_sale_id": "1302",
+                  "business_date": "2026-12-12", "sale_time": "2026-12-12T12:00:00+05:30",
+                  "tax_total": 0, "total": 0},
+                 dict(base, sale_id="1310", status="Return", original_sale_id="1250"),
+                 dict(base, sale_id="13010", receipt_no="POS 13010", status="Sale")]
+        r = pos.ingest_sales(key, {"store_id": "FK-CMB-01", "terminal_id": "T1",
+                                   "sent_at": "2026-12-12T12:01:00+05:30", "sales": sales})
+        self.assertEqual(len(r["accepted"]), 6, r)
+
+    def test_invoice_ref(self):
+        import portal
+        f = portal.invoice_ref
+        self.assertEqual(f("1201", "Sale"), {"invoice_id": "1201", "kind": "", "original": ""})
+        self.assertEqual(f("1201-void", "Void", "1201"),
+                         {"invoice_id": "1201", "kind": "Void", "original": "1201"})
+        self.assertEqual(f("1201-RET", "Return"),
+                         {"invoice_id": "1201", "kind": "Return", "original": "1201"})
+        self.assertEqual(f("1310", "Return", "1250"),
+                         {"invoice_id": "1310", "kind": "Return", "original": "1250"})
+        q = portal.invoice_query
+        for typed in ("1301", "POS 1301", "pos1301", "#1301", " 1301-void ", "Receipt: 1301"):
+            self.assertEqual(q(typed), "1301", typed)
+        self.assertIsNone(q("drop table;"))
+
+    def test_search_finds_sale_and_its_void_or_return_only(self):
+        import portal
+        ids = sorted(s["sale_id"] for s in portal.search_pos_sales("POS 1301"))
+        self.assertEqual(ids, ["1301", "1301-ret"])                  # not 13010
+        ids = sorted(s["sale_id"] for s in portal.search_pos_sales("1302"))
+        self.assertEqual(ids, ["1302", "1302-void"])
+        self.assertEqual([s["sale_id"] for s in portal.search_pos_sales("1250")], ["1310"])
+        self.assertEqual(portal.search_pos_sales("9999"), [])
+
+    def test_tills_page_columns_and_search(self):
+        import portal
+        page = portal.tills_page()
+        self.assertIn("<th>Invoice ID</th><th>Original invoice</th>", page)
+        self.assertIn("<span class='pill off'>Void</span>", page)
+        self.assertNotIn(">1302-void<", page)                         # base number shown
+        found = portal.tills_page("POS 1302")
+        self.assertIn("2 record(s) for invoice <b>1302</b>", found)
+        self.assertNotIn("http-equiv='refresh'", found)               # no auto-refresh on search
+        self.assertIn("not an invoice number", portal.tills_page("<script>"))
+        self.assertNotIn("<script>'", portal.tills_page("<script>"))
+        sp = portal.sale_page(self.pos.sale_uid("FK-CMB-01", "T1", "1302-void"))
+        self.assertIn("Invoice 1302", sp)
+        self.assertIn("Till record</th><td>1302-void", sp)

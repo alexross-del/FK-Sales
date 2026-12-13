@@ -158,6 +158,8 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 .idle{background:var(--surface-2);color:var(--muted)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .off{background:#3A1F22;color:#F2A69C}}
 :root[data-theme="dark"] .off{background:#3A1F22;color:#F2A69C}
+.findform{display:flex;gap:8px;margin:10px 0 4px;max-width:460px}
+.findform input{flex:1;padding:9px 11px}
 .topnav{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .topnav .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .topnav form{margin:0}
@@ -278,7 +280,18 @@ def _ago(ts: str | None, now: datetime) -> str:
     return t.strftime("%Y-%m-%d")
 
 
-def tills_page() -> str:
+def _orig_cell(s: dict) -> str:
+    ref = invoice_ref(s["sale_id"], s["status"], s.get("original_sale_id", ""))
+    if not ref["original"]:
+        return "-"
+    num = html.escape(ref["original"])
+    if s.get("original_uid"):
+        return (f"<a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['original_uid']))}'>"
+                f"{num}</a>")
+    return num
+
+
+def tills_page(q: str = "") -> str:
     now = datetime.now(timezone.utc)
     rows = []
     for t in pos.terminal_status(now):
@@ -307,15 +320,28 @@ def tills_page() -> str:
             f"<td>{_ago(t['last_health_at'], now)}</td>"
             f"<td>{_ago(t['last_sales_push_at'], now)}</td>"
             f"<td>{'<br>'.join(details) or '-'}</td></tr>")
-    sales = _recent_pos_sales()
+    q = (q or "").strip()[:80]
+    base = invoice_query(q) if q else None
+    sales = search_pos_sales(q) if q else _recent_pos_sales()
     srows = "".join(
-        f"<tr><td>{html.escape(s['business_date'])}</td><td>{html.escape(s['terminal_id'])}</td>"
-        f"<td><a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['sale_uid']))}'>"
-        f"{html.escape(s['sale_id'])}</a></td><td>{html.escape(s['status'])}"
-        f"{' (voided)' if s['voided'] else ''}</td>"
+        f"<tr><td>{_invoice_cell(s)}</td>"
+        f"<td>{_orig_cell(s)}</td>"
+        f"<td>{html.escape(s['business_date'])}</td><td>{html.escape(s['terminal_id'])}</td>"
+        f"<td>{html.escape(s['status'])}{' (voided)' if s['voided'] else ''}</td>"
         f"<td>{html.escape(s['payment'])}</td><td class='r'>{s['total']:,.2f}</td>"
         f"<td class='r'>{len(s['warnings'])}</td><td>{_ago(s['received_at'], now)}</td></tr>"
         for s in sales)
+    if q and not base:
+        found = (f"<p class='err'>'{html.escape(q)}' is not an invoice number. Type the "
+                 f"number from the receipt, for example 1201 or POS 1201.</p>")
+    elif q:
+        found = (f"<p class='hint'>{len(sales)} record(s) for invoice <b>{html.escape(base)}</b>"
+                 f" (the sale and any voids or returns against it). "
+                 f"<a href='/tills'>Show latest instead</a></p>")
+    else:
+        found = ("<p class='hint'>The 50 most recently received, newest first. Click an "
+                 "invoice to see what was bought.</p>")
+    title = "Find a sale" if q else "Latest POS transactions"
     local = now.astimezone(pos._tz(pos.DEFAULT_TZ)).strftime("%Y-%m-%d %H:%M")
     mins = REFRESH_SECONDS // 60
     body = f"""<div class='wrap'>
@@ -330,16 +356,22 @@ def tills_page() -> str:
   <th>Last sales push</th><th>Health</th></tr>
   {''.join(rows) or "<tr><td colspan='6'>No tills registered yet.</td></tr>"}</table></div>
 </div>
-<div class='card'>
-  <h2>Latest POS transactions</h2>
-  <p class='hint'>The 50 most recently received, newest first. Click a sale to see what was
-  bought.</p>
-  <div class='scroll'><table><tr><th>Business date</th><th>Till</th><th>Sale</th><th>Status</th>
-  <th>Payment</th><th class='r'>Total (LKR)</th><th class='r'>Warnings</th><th>Received</th></tr>
-  {srows or "<tr><td colspan='8'>None yet.</td></tr>"}</table></div>
+<div class='card' id='sales'>
+  <h2>{title}</h2>
+  <form method='get' action='/tills#sales' class='findform' role='search'>
+    <input name='q' value='{html.escape(q)}' placeholder='Invoice or receipt number, e.g. 1201'
+      inputmode='search' autocomplete='off' aria-label='Invoice or receipt number'>
+    <button class='btn primary' type='submit'>Find</button>
+  </form>
+  {found}
+  <div class='scroll'><table><tr><th>Invoice ID</th><th>Original invoice</th>
+  <th>Business date</th><th>Till</th><th>Status</th><th>Payment</th>
+  <th class='r'>Total (LKR)</th><th class='r'>Warnings</th><th>Received</th></tr>
+  {srows or f"<tr><td colspan='9'>{'No sale with that number.' if q else 'None yet.'}</td></tr>"}
+  </table></div>
 </div>
 </div>"""
-    return _page("Tills", body, refresh_s=REFRESH_SECONDS)
+    return _page("Tills", body, refresh_s=0 if q else REFRESH_SECONDS)
 
 
 def _payment_label(pays) -> str:
@@ -405,19 +437,28 @@ def sale_page(uid: str):
     pays = "".join(f"<tr><td>{E(p.get('method'))}</td><td class='r'>{_money(p.get('amount'))}"
                    f"</td></tr>" for p in s["payments"])
     status = E(s["status"]) + (" <span class='pill off'>Voided</span>" if s["voided"] else "")
-    facts = [("Store", s["store_id"]), ("Till", s["terminal_id"]), ("Sale", s["sale_id"]),
-             ("Receipt", s["receipt_no"] or "-"), ("Business date", s["business_date"]),
+    ref = invoice_ref(s["sale_id"], s["status"], s["original_sale_id"])
+    facts = [("Store", s["store_id"]), ("Till", s["terminal_id"]),
+             ("Invoice ID", ref["invoice_id"] + (f" ({ref['kind']})" if ref["kind"] else ""))]
+    if s["sale_id"] != ref["invoice_id"]:
+        facts.append(("Till record", s["sale_id"]))
+    facts += [("Receipt", s["receipt_no"] or "-"), ("Business date", s["business_date"]),
              ("Time", (s["sale_time"] or "").replace("T", " ")[:19]),
              ("Staff", s["employee"] or "-")]
     fact_html = "".join(f"<tr><th>{k}</th><td>{E(v)}</td></tr>" for k, v in facts)
     fact_html += f"<tr><th>Status</th><td>{status}</td></tr>"
-    if s["original_uid"]:
-        fact_html += (f"<tr><th>Original sale</th><td><a href='/tills/sale?uid="
-                      f"{E(urllib.parse.quote(s['original_uid']))}'>{E(s['original_sale_id'])}"
-                      f"</a></td></tr>")
+    if ref["original"]:
+        orig = E(ref["original"])
+        if s["original_uid"]:
+            orig = (f"<a href='/tills/sale?uid={E(urllib.parse.quote(s['original_uid']))}'>"
+                    f"{orig}</a>")
+        fact_html += f"<tr><th>Original invoice</th><td>{orig}</td></tr>"
     for l in s["linked"]:
-        fact_html += (f"<tr><th>{E(l['status'])}</th><td><a href='/tills/sale?uid="
-                      f"{E(urllib.parse.quote(l['sale_uid']))}'>{E(l['sale_id'])}</a></td></tr>")
+        lr = invoice_ref(l["sale_id"], l["status"])
+        fact_html += (f"<tr><th>{E(lr['kind'] or l['status'])}</th><td><a href='/tills/sale?uid="
+                      f"{E(urllib.parse.quote(l['sale_uid']))}'>{E(lr['invoice_id'])}</a>"
+                      f"{' (' + E(l['sale_id']) + ')' if l['sale_id'] != lr['invoice_id'] else ''}"
+                      f"</td></tr>")
     if s["void_reason"]:
         fact_html += f"<tr><th>Void reason</th><td>{E(s['void_reason'])}</td></tr>"
     totals = [("Items", sum(float(i.get("line_total") or 0) for i in s["items"])),
@@ -428,7 +469,7 @@ def sale_page(uid: str):
     body = f"""<div class='wrap'>
 {topnav('/tills', 'Till status')}
 <p class='lead'><a href='/tills'>&larr; Back to Tills</a></p>
-<h1>Sale {E(s['sale_id'])}</h1>
+<h1>Invoice {E(ref['invoice_id'])}{(' <span class="pill ' + ('off' if ref['kind'] == 'Void' else 'idle') + '">' + ref['kind'] + '</span>') if ref['kind'] else ''}</h1>
 <p class='lead'>Received {_ago(s['received_at'], now)}. Amounts in LKR, VAT inclusive.</p>
 <div class='card'><h2>Items</h2><div class='scroll'><table><tr><th>SKU</th><th>Product</th>
 <th class='r'>Qty</th><th class='r'>Unit price</th><th class='r'>Discount</th>
@@ -443,21 +484,95 @@ def sale_page(uid: str):
     return _page(TAB_TITLE, body)
 
 
-def _recent_pos_sales(limit: int = 50) -> list:
+# ---------------------------------------------------------------------------
+# Invoice IDs. The till's sale_id is the number on the receipt ("POS 1201") and the
+# mall's InvoiceId. Voids and exchanges arrive as "<n>-void" / "<n>-ret": staff see the
+# base number with a Void / Return label. Use invoice_ref() wherever POS sales are
+# listed (Tills, sale page, and the mall draft review screen when it is built).
+# ---------------------------------------------------------------------------
+_SUFFIX = re.compile(r"^(.+?)-(void|ret)$", re.I)
+_QUERY_OK = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _base(sale_id: str) -> str:
+    sid = (sale_id or "").strip()
+    m = _SUFFIX.match(sid)
+    return m.group(1) if m else sid
+
+
+def invoice_ref(sale_id: str, status: str = "", original_sale_id: str = "") -> dict:
+    """{'invoice_id': '1201', 'kind': 'Void'|'Return'|'', 'original': '1150'|''}"""
+    sid = (sale_id or "").strip()
+    m = _SUFFIX.match(sid)
+    if m:
+        base = m.group(1)
+        kind = "Void" if m.group(2).lower() == "void" else "Return"
+    else:
+        base = sid
+        kind = {"void": "Void", "return": "Return"}.get((status or "").strip().lower(), "")
+    orig = _base(original_sale_id)
+    if kind and not orig and m:
+        orig = base
+    return {"invoice_id": base, "kind": kind, "original": orig}
+
+
+def invoice_query(q: str) -> str | None:
+    """Normalise what staff type ('POS 1201', '#1201', '1201-void') to the base number."""
+    t = re.sub(r"^\s*(pos|invoice|inv|receipt|no\.?|#)\s*[:#]?\s*", "", (q or "").strip(),
+               flags=re.I)
+    t = re.sub(r"\s+", "", t)
+    t = _base(t)
+    return t if _QUERY_OK.match(t) else None
+
+
+def _invoice_cell(s: dict, link: bool = True) -> str:
+    ref = invoice_ref(s["sale_id"], s["status"], s.get("original_sale_id", ""))
+    num = html.escape(ref["invoice_id"])
+    if link and s.get("sale_uid"):
+        num = f"<a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['sale_uid']))}'>{num}</a>"
+    label = {"Void": "<span class='pill off'>Void</span>",
+             "Return": "<span class='pill idle'>Return</span>"}.get(ref["kind"], "")
+    return f"<b>{num}</b> {label}".strip()
+
+
+_POS_LIST_COLS = ("business_date, terminal_id, sale_id, status, voided, total, warnings, "
+                  "received_at, sale_uid, payments, original_sale_id, original_uid, receipt_no")
+
+
+def _pos_rows(where: str = "", args=None, limit: int = 50) -> list:
     import json
     con = db.connect()
     try:
         cur = con.cursor()
-        cur.execute(f"SELECT business_date, terminal_id, sale_id, status, voided, total, "
-                    f"warnings, received_at, sale_uid, payments FROM {db.T('pos_sales')} "
-                    f"ORDER BY received_at DESC LIMIT {int(limit)}")
+        cur.execute(f"SELECT {_POS_LIST_COLS} FROM {db.T('pos_sales')} {where} "
+                    f"ORDER BY received_at DESC LIMIT {int(limit)}", list(args or []))
         out = []
         for r in cur.fetchall():
             out.append({"business_date": r[0] or "", "terminal_id": r[1] or "",
                         "sale_id": r[2] or "", "status": r[3] or "", "voided": int(r[4] or 0),
                         "total": float(r[5] or 0), "warnings": json.loads(r[6] or "[]"),
                         "received_at": r[7], "sale_uid": r[8] or "",
-                        "payment": _payment_label(json.loads(r[9] or "[]"))})
+                        "payment": _payment_label(json.loads(r[9] or "[]")),
+                        "original_sale_id": r[10] or "", "original_uid": r[11] or "",
+                        "receipt_no": r[12] or ""})
         return out
     finally:
         con.close()
+
+
+def _recent_pos_sales(limit: int = 50) -> list:
+    return _pos_rows(limit=limit)
+
+
+def search_pos_sales(q: str, limit: int = 200) -> list:
+    """Every POS record for an invoice number: the sale, its voids and returns
+    ('<n>-void', '<n>-ret', or any record whose original is <n>), and receipt matches."""
+    base = invoice_query(q)
+    if not base:
+        return []
+    b = base.lower()
+    ids = [b, b + "-void", b + "-ret"]
+    ph = ", ".join([db.PH] * 3)
+    where = (f"WHERE LOWER(sale_id) IN ({ph}) OR LOWER(original_sale_id) IN ({ph}) "
+             f"OR LOWER(REPLACE(receipt_no, ' ', '')) IN ({db.PH}, {db.PH})")
+    return _pos_rows(where, ids + ids + [b, "pos" + b], limit)

@@ -290,7 +290,17 @@ FK_POS_KEY=<till key> py pipeline/pos_import.py FK-CMB-01_T1_2026-11-29.json
 The import uses the same validation and upsert as the API, so importing a file whose sales
 were also sent online changes nothing.
 
-## 10. Not built yet
+## 10. Invoice ID in the portal
+
+`sale_id` is the number printed on the receipt (`POS 1201`) and the mall `InvoiceId`.
+The portal shows it as **Invoice ID** wherever POS sales are listed. Voids and exchanges
+sent as `<n>-void` / `<n>-ret` are shown as the base number `<n>` with a Void / Return
+label, and returns show `original_sale_id` as **Original invoice**. The Tills page search
+accepts `1201`, `POS 1201`, `#1201` or `1201-void` and lists the sale with every void or
+return against it. Any new screen (including the mall draft review) should format IDs with
+`portal.invoice_ref()` and search with `portal.search_pos_sales()`.
+
+## 11. Not built yet
 
 The mall integration endpoints (`/api/mall/drafts...`) are not built. They are waiting on
 the mall API integration plan (section 11) and the `fkmall` reference code.
