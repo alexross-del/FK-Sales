@@ -201,6 +201,11 @@ def _portal(method, path, query, headers, read_body):
         return (200 if ok else 400), [], portal._page(
             "Daraz", f"<div class='box'><h1>{'Daraz connected' if ok else 'Daraz not connected'}"
             f"</h1><p>{html.escape(msg)}</p><p><a href='/imports'>Back to Imports</a></p></div>")
+    if path == "/tills/cleanup" and method == "GET":
+        if not portal.session_from(headers):
+            return 303, [("Location", "/login?next=/tills/cleanup")], None
+        import portal_ops
+        return 200, [], portal_ops.cleanup_page()
     if path == "/tills/sale" and method == "GET":
         if not portal.session_from(headers):
             return 303, [("Location", "/login?next=/tills")], None

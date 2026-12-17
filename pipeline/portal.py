@@ -351,7 +351,7 @@ def tills_page(q: str = "") -> str:
 <div class='card'>
   <h2>Status</h2>
   <p class='hint'>A till is flagged offline when it is inside trading hours and no heartbeat
-  has arrived for {pos.OFFLINE_AFTER_MIN} minutes.</p>
+  has arrived for {pos.OFFLINE_AFTER_MIN} minutes. <a href='/tills/cleanup'>Remove test data</a></p>
   <div class='scroll'><table><tr><th>Store</th><th>Till</th><th>Status</th><th>Last heartbeat</th>
   <th>Last sales push</th><th>Health</th></tr>
   {''.join(rows) or "<tr><td colspan='6'>No tills registered yet.</td></tr>"}</table></div>

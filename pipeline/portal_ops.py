@@ -510,6 +510,8 @@ def api(method: str, path: str, query: dict, body_json, raw: bytes | None) -> di
         return imports.commit_upload(query.get("name", ""), raw or b"")
     if method == "POST" and path == "/portal/api/sync/woocommerce":
         return imports.sync_woocommerce()
+    if method == "POST" and path == "/portal/api/pos/purge":
+        return pos_cleanup((body_json or {}))
     if method == "POST" and path == "/portal/api/woo/pages/refresh":
         return imports.refresh_site_pages()
     if method == "POST" and path == "/portal/api/woo/attribution-backfill":
@@ -552,3 +554,108 @@ def api(method: str, path: str, query: dict, body_json, raw: bytes | None) -> di
         except ValueError as e:
             raise imports.ImportError_(str(e))
     raise LookupError(path)
+
+
+# ---------------------------------------------------------------------------
+# Till test-data clean-up (GET /tills/cleanup, POST /portal/api/pos/purge)
+# ---------------------------------------------------------------------------
+def _tills():
+    return [(t["store_id"], t["terminal_id"]) for t in pos.terminal_status()]
+
+
+def pos_cleanup(body: dict) -> dict:
+    """Preview (confirm=false) or delete (confirm=true) one till's records before a day."""
+    import re
+    import pos_purge
+    store = str(body.get("store") or "").strip()
+    term = str(body.get("terminal") or "").strip()
+    if (store, term) not in _tills():
+        raise imports.ImportError_("Unknown till.")
+    before, below = None, None
+    if str(body.get("mode") or "date") == "invoice":
+        try:
+            below = int(str(body.get("below") or "").strip())
+        except ValueError:
+            raise imports.ImportError_("Enter the first real invoice number.") from None
+        if below < 1:
+            raise imports.ImportError_("Enter the first real invoice number.")
+    else:
+        before = str(body.get("before") or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", before):
+            raise imports.ImportError_("Choose a date.")
+        if before > pos_purge.colombo_today():
+            raise imports.ImportError_("The date cannot be later than today (Colombo).")
+    if body.get("confirm") is True:
+        r = pos_purge.purge(store, term, before, below)
+        return {"ok": True, "deleted": r}
+    p = pos_purge.plan(store, term, before, below)
+    import portal
+    sales = [{"business_date": x["business_date"], "status": x["status"],
+              "total": float(x["total"] or 0), **portal.invoice_ref(x["sale_id"], x["status"])}
+             for x in p["sales"][:300]]
+    return {"ok": True, "count": len(p["sales"]), "lines": p["lines"], "net": p["net"],
+            "health": p["health"], "sales": sales, "kept": p["kept"],
+            "skipped": p["skipped_non_numeric"][:20]}
+
+
+def cleanup_page() -> str:
+    import pos_purge
+    today = pos_purge.colombo_today()
+    opts = "".join(f"<option value='{_E(s)}|{_E(t)}'>{_E(s)} / {_E(t)}</option>"
+                   for s, t in _tills())
+    body = f"""
+<p class='lead'><a href='/tills'>&larr; Back to Tills</a></p>
+<h1>Remove till test data</h1>
+<p class='lead'>Deletes one till's test sales, returns and voids, plus its heartbeats from
+that time, and removes them from the sales figures. Choose the first <b>real</b> invoice number
+(everything numbered below it goes, including its voids and returns) or a date. Other tills,
+the till's key and every other channel are kept. This cannot be undone.</p>
+<div id='flash'></div>
+<div class='card'>
+  <div class='row'>
+    <label>Till<select id='till'>{opts or "<option value=''>No tills registered</option>"}</select></label>
+    <label>Delete by<select id='mode'><option value='invoice'>Invoice number</option>
+      <option value='date'>Date</option></select></label>
+    <label id='beloww'>First real invoice (kept)<input type='number' id='below' min='1' step='1'
+      placeholder='e.g. 44' style='width:130px'></label>
+    <label id='beforew' style='display:none'>Delete everything before<input type='date' id='before'
+      value='{today}' max='{today}'></label>
+    <button class='btn' id='pv' type='button'>Preview</button>
+  </div>
+  <div id='msg' class='msg'></div>
+  <div id='res'></div>
+</div>"""
+    script = r"""
+const $=id=>document.getElementById(id);
+function args(){const [store,terminal]=($('till').value||'|').split('|');
+ return {store,terminal,mode:$('mode').value,below:$('below').value,before:$('before').value};}
+function what(a){return a.mode==='invoice'?('invoices below '+a.below):('records before '+a.before);}
+$('mode').addEventListener('change',()=>{const inv=$('mode').value==='invoice';
+ $('beloww').style.display=inv?'':'none';$('beforew').style.display=inv?'none':'';$('res').innerHTML='';say($('msg'),'');});
+$('pv').addEventListener('click',async()=>{
+ const a=args(); $('res').innerHTML=''; say($('msg'),'Checking…');
+ try{const d=await api('/portal/api/pos/purge',{json:a});
+  if(!d.count&&!d.lines&&!d.health){say($('msg'),'Nothing to delete for '+esc(a.store)+' / '+esc(a.terminal)+' ('+esc(what(a))+').','good');return;}
+  say($('msg'),'');
+  let h='<div class="stat"><b>'+d.count+'</b><span>till records</span></div>'+
+   '<div class="stat"><b>'+d.lines+'</b><span>rows in the sales figures</span></div>'+
+   '<div class="stat"><b>'+LKR(d.net)+'</b><span>net LKR removed</span></div>'+
+   '<div class="stat"><b>'+d.health+'</b><span>heartbeats</span></div>'+
+   '<div class="stat"><b>'+d.kept+'</b><span>till records kept</span></div>';
+  if(d.skipped&&d.skipped.length) h+='<p class="hint">Kept because they are not numbered: '+d.skipped.map(esc).join(', ')+'</p>';
+  if(d.sales.length){h+='<div class="scroll" style="margin-top:8px"><table><tr><th>Business date</th><th>Invoice ID</th>'+
+   '<th>Original invoice</th><th>Status</th><th class="r">Total (LKR)</th></tr>'+
+   d.sales.map(s=>'<tr><td>'+esc(s.business_date)+'</td><td><b>'+esc(s.invoice_id)+'</b>'+(s.kind?' <span class="hint">'+esc(s.kind)+'</span>':'')+
+    '</td><td>'+esc(s.original||'-')+'</td><td>'+esc(s.status)+'</td><td class="r">'+LKR(s.total)+'</td></tr>').join('')+'</table></div>';
+   if(d.count>d.sales.length) h+='<p class="hint">Showing the first '+d.sales.length+' of '+d.count+'.</p>';}
+  h+='<div class="row" style="margin-top:14px"><button class="btn" id="del" type="button" style="background:#9C2B1F;border-color:#9C2B1F;color:#fff">Delete these</button></div>';
+  $('res').innerHTML=h;
+  $('del').addEventListener('click',async()=>{
+   if(!confirm('Permanently delete '+d.count+' till records, '+d.lines+' sales rows and '+d.health+' heartbeats for '+a.store+' / '+a.terminal+' ('+what(a)+')?')) return;
+   $('del').disabled=true; say($('msg'),'Deleting…');
+   try{const r=await api('/portal/api/pos/purge',{json:Object.assign({confirm:true},a)});
+    $('res').innerHTML=''; say($('msg'),'Deleted '+r.deleted.sales+' till records, '+r.deleted.lines+' sales rows and '+r.deleted.health+' heartbeats.','good');}
+   catch(e){say($('msg'),esc(e.message),'bad');$('del').disabled=false;}});
+ }catch(e){say($('msg'),esc(e.message),'bad');}});
+"""
+    return _page("Remove till test data", "/tills", "Till status", body, script)

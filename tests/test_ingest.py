@@ -995,3 +995,71 @@ class PosPurgeTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             pos_purge.main(["FK-CMB-01", "T1", "--before", "2026-12-17", "--yes"])
         self.assertEqual(self.ids("T1"), ["200"])
+
+
+class PosCleanupPageTest(PosPurgeTest):
+    def test_api_preview_then_confirm(self):
+        import portal_ops, imports, pos_purge
+        orig = pos_purge.colombo_today
+        pos_purge.colombo_today = lambda: "2026-12-17"
+        try:
+            with self.assertRaises(imports.ImportError_):
+                portal_ops.pos_cleanup({"store": "FK-CMB-01", "terminal": "T9", "before": "2026-12-17"})
+            with self.assertRaises(imports.ImportError_):
+                portal_ops.pos_cleanup({"store": "FK-CMB-01", "terminal": "T1", "before": "2026-12-18"})
+            d = portal_ops.pos_cleanup({"store": "FK-CMB-01", "terminal": "T1", "before": "2026-12-17"})
+            self.assertEqual((d["count"], d["lines"], d["health"]), (3, 3, 1))
+            self.assertIn({"invoice_id": "101", "kind": "Return", "original": "101",
+                           "business_date": "2026-12-16", "status": "Return", "total": 1500.0},
+                          d["sales"])
+            self.assertEqual(len(self.ids("T1")), 4)                          # preview only
+            r = portal_ops.pos_cleanup({"store": "FK-CMB-01", "terminal": "T1",
+                                        "before": "2026-12-17", "confirm": True})
+            self.assertEqual(r["deleted"], {"sales": 3, "lines": 3, "health": 1})
+            self.assertEqual(self.ids("T1"), ["200"])
+            self.assertIn("FK-CMB-01 / T1", portal_ops.cleanup_page())
+        finally:
+            pos_purge.colombo_today = orig
+
+    def test_route_needs_login(self):
+        import pos_http
+        st, hdrs, _ = pos_http._portal("GET", "/tills/cleanup", {}, {}, lambda n: b"")
+        self.assertEqual((st, dict(hdrs)["Location"]), (303, "/login?next=/tills/cleanup"))
+
+
+class PosPurgeByInvoiceTest(PosPurgeTest):
+    def test_below_invoice_keeps_that_number_and_later(self):
+        import pos_purge
+        self.assertEqual([pos_purge._base_num(x) for x in ("43", "43-void", "43-RET", "A7", "")],
+                         [43, 43, 43, None, None])
+        p = pos_purge.plan("FK-CMB-01", "T1", below=101)
+        self.assertEqual([s["sale_id"] for s in p["sales"]], ["100"])
+        self.assertEqual((p["lines"], p["kept"]), (1, 3))
+        r = pos_purge.purge("FK-CMB-01", "T1", below=101)
+        self.assertEqual((r["sales"], r["lines"]), (1, 1))
+        self.assertEqual(self.ids("T1"), ["101", "101-ret", "200"])
+        self.assertEqual(self.ids("T2"), ["100", "101", "101-ret", "200"])
+        r = pos_purge.purge("FK-CMB-01", "T1", below=200)          # voids/returns of 101 go too
+        self.assertEqual(self.ids("T1"), ["200"])
+        self.assertEqual(sorted(x["order_id"] for x in db.fetch_sales(channel="retail")
+                                if x["order_id"].startswith("FK-CMB-01:T1:")),
+                         ["FK-CMB-01:T1:200"])
+
+    def test_portal_invoice_mode_and_cli(self):
+        import io, contextlib, portal_ops, imports, pos_purge
+        with self.assertRaises(imports.ImportError_):
+            portal_ops.pos_cleanup({"store": "FK-CMB-01", "terminal": "T1", "mode": "invoice",
+                                    "below": "abc"})
+        d = portal_ops.pos_cleanup({"store": "FK-CMB-01", "terminal": "T1", "mode": "invoice",
+                                    "below": "200"})
+        self.assertEqual((d["count"], d["kept"]), (3, 1))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pos_purge.main(["FK-CMB-01", "T1", "--below-invoice", "200"])
+        self.assertIn("invoice numbers below 200", out.getvalue())
+        self.assertIn("Preview only", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            pos_purge.main(["FK-CMB-01", "T1", "--below-invoice", "200", "--yes"])
+        self.assertEqual(self.ids("T1"), ["200"])
+        with self.assertRaises(ValueError):
+            pos_purge.plan("FK-CMB-01", "T1")
