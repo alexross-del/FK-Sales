@@ -47,7 +47,8 @@ MAX_BODY_BYTES = 4 * 1024 * 1024
 OFFLINE_AFTER_MIN = 30
 TOLERANCE_LKR = 1.00                       # rounding slack for cross-checks
 STATUSES = {"sale": "Sale", "sales": "Sale", "return": "Return", "void": "Void"}
-PAYMENT_METHODS = {"Cash", "Card", "LankaQR", "Gift Card"}
+PAYMENT_METHODS = {"Cash", "Card", "Credit Card", "Debit Card", "LankaQR", "Gift Card"}
+_METHOD_CANON = {m.lower(): m for m in PAYMENT_METHODS}
 DEFAULT_TZ = "Asia/Colombo"
 DEFAULT_OPEN, DEFAULT_CLOSE = "10:00", "22:00"
 
@@ -281,6 +282,8 @@ def validate_sale(s: dict) -> tuple:
             continue
         cp = {"method": _str(p.get("method"), f + ".method", errors, maxlen=40),
               "amount": _num(p.get("amount"), f + ".amount", errors)}
+        if cp["method"] and cp["method"].strip().lower() in _METHOD_CANON:
+            cp["method"] = _METHOD_CANON[cp["method"].strip().lower()]
         if cp["method"] and cp["method"] not in PAYMENT_METHODS:
             warnings.append(f"{f}.method '{cp['method']}' is not one of "
                             f"{', '.join(sorted(PAYMENT_METHODS))}")

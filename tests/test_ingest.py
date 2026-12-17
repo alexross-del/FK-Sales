@@ -1063,3 +1063,60 @@ class PosPurgeByInvoiceTest(PosPurgeTest):
         self.assertEqual(self.ids("T1"), ["200"])
         with self.assertRaises(ValueError):
             pos_purge.plan("FK-CMB-01", "T1")
+
+
+class DayCheckTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        os.environ.update(FK_PORTAL_PASSWORD="correct-horse-battery", FK_ADMIN_TOKEN="admintoken123")
+        import pos
+        self.pos = pos
+        key = "Bearer " + pos.create_key("FK-CMB-01", "T1")
+
+        def sale(sid, total, pays, **kw):
+            return dict({"sale_id": sid, "status": "Sale", "business_date": "2026-12-17",
+                         "sale_time": "2026-12-17T17:00:00+05:30",
+                         "tax_total": round(total * 18 / 118, 2), "total": total,
+                         "items": [{"sku": "FK-X", "name": "X", "qty": 1, "unit_price": total,
+                                    "line_total": total}], "payments": pays}, **kw)
+        sales = [sale("44", 7800.0, [{"method": "Debit Card", "amount": 7800.0}]),
+                 sale("45", 1850.0, [{"method": "debit card", "amount": 1850.0}]),
+                 sale("47", 1000.0, [{"method": "Cash", "amount": 1000.0}]),
+                 sale("51", 16941.6, [{"method": "Debit Card", "amount": 1941.6},
+                                      {"method": "Cash", "amount": 15000.0}]),
+                 sale("61", 4650.0, [{"method": "Credit Card", "amount": 4650.0}]),
+                 sale("47-void", 0.0, [], status="Void", original_sale_id="47", items=[]),
+                 sale("44-ret", 1000.0, [{"method": "Debit Card", "amount": 1000.0}],
+                      status="Return", original_sale_id="44")]
+        r = pos.ingest_sales(key, {"store_id": "FK-CMB-01", "terminal_id": "T1",
+                                   "sent_at": "2026-12-17T19:10:00+05:30", "sales": sales})
+        self.r = r
+
+    def test_card_types_accepted_without_warnings(self):
+        methods = [w for w in self.r.get("warnings", []) if "method" in json.dumps(w)]
+        self.assertEqual(methods, [])
+        con = db.connect(); cur = con.cursor()
+        cur.execute(f"SELECT payments FROM {db.T('pos_sales')} WHERE sale_id = {db.PH}", ["45"])
+        self.assertEqual(json.loads(cur.fetchone()[0])[0]["method"], "Debit Card")
+        con.close()
+
+    def test_day_check_totals_gaps_and_voids(self):
+        import portal
+        [t] = portal.day_check("2026-12-17")
+        self.assertEqual((t["count"], t["returns"]), (4, 1))
+        self.assertEqual(t["gross"], round(7800 + 1850 + 16941.6 + 4650 - 1000, 2))
+        self.assertEqual(t["pay"], {"Cash": 15000.0, "Credit Card": 4650.0,
+                                    "Debit Card": round(7800 + 1850 + 1941.6 - 1000, 2)})
+        self.assertEqual([r["sale_id"] for r in t["voided"]], ["47"])
+        self.assertEqual((t["first"], t["last"]), (44, 61))
+        self.assertEqual(t["gaps"], [46, 48, 49, 50, 52, 53, 54, 55, 56, 57, 58, 59, 60])
+        self.assertAlmostEqual(t["net_ex_vat"], t["gross"] / 1.18, delta=0.05)
+        page = portal.day_page("2026-12-17")
+        self.assertIn("30,241.60", page)
+        self.assertIn("Voided (not counted): <b>47</b>", page)
+        self.assertIn("No till records for 2026-12-01", portal.day_page("2026-12-01"))
+
+    def test_route_needs_login(self):
+        import pos_http
+        st, hdrs, _ = pos_http._portal("GET", "/tills/day", {}, {}, lambda n: b"")
+        self.assertEqual(st, 303)

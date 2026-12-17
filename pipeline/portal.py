@@ -351,7 +351,8 @@ def tills_page(q: str = "") -> str:
 <div class='card'>
   <h2>Status</h2>
   <p class='hint'>A till is flagged offline when it is inside trading hours and no heartbeat
-  has arrived for {pos.OFFLINE_AFTER_MIN} minutes. <a href='/tills/cleanup'>Remove test data</a></p>
+  has arrived for {pos.OFFLINE_AFTER_MIN} minutes. <a href='/tills/day'>Day check</a> &middot;
+  <a href='/tills/cleanup'>Remove test data</a></p>
   <div class='scroll'><table><tr><th>Store</th><th>Till</th><th>Status</th><th>Last heartbeat</th>
   <th>Last sales push</th><th>Health</th></tr>
   {''.join(rows) or "<tr><td colspan='6'>No tills registered yet.</td></tr>"}</table></div>
@@ -558,6 +559,126 @@ def _pos_rows(where: str = "", args=None, limit: int = 50) -> list:
         return out
     finally:
         con.close()
+
+
+def day_check(day: str) -> list:
+    """Per till, one business day as the till sees it: invoices, VAT-inclusive totals,
+    payment split, voided records and gaps in the numbering. Matches the OSPOS sales list."""
+    import json
+    con = db.connect()
+    try:
+        cur = con.cursor()
+        cur.execute(f"SELECT store_id, terminal_id, sale_id, status, voided, total, tax_total, "
+                    f"payments, sale_uid, original_sale_id, original_uid, sale_time, warnings "
+                    f"FROM {db.T('pos_sales')} WHERE business_date = {db.PH} "
+                    f"ORDER BY store_id, terminal_id, sale_time", [day])
+        rows = cur.fetchall()
+        cur.execute(f"SELECT order_id, net_amount FROM {db.T('sales_lines')} "
+                    f"WHERE channel = {db.PH} AND order_date = {db.PH}", [pos.CHANNEL, day])
+        lines = cur.fetchall()
+    finally:
+        con.close()
+    tills = {}
+    for r in rows:
+        t = tills.setdefault((r[0], r[1]), {"store_id": r[0], "terminal_id": r[1], "records": [],
+                                           "count": 0, "returns": 0, "gross": 0.0, "vat": 0.0,
+                                           "pay": {}, "voided": [], "net_ex_vat": 0.0})
+        rec = {"sale_id": r[2] or "", "status": r[3] or "", "voided": int(r[4] or 0),
+               "total": float(r[5] or 0), "tax": float(r[6] or 0),
+               "payments": json.loads(r[7] or "[]"), "sale_uid": r[8] or "",
+               "original_sale_id": r[9] or "", "original_uid": r[10] or "",
+               "time": (r[11] or "")[11:19], "warnings": json.loads(r[12] or "[]")}
+        rec["payment"] = _payment_label(rec["payments"])
+        t["records"].append(rec)
+        if rec["status"] not in ("Sale", "Return"):
+            continue
+        if rec["voided"]:
+            t["voided"].append(rec)
+            continue
+        sign = -1 if rec["status"] == "Return" else 1
+        t["count" if sign > 0 else "returns"] += 1
+        t["gross"] += sign * rec["total"]
+        t["vat"] += sign * rec["tax"]
+        for p_ in rec["payments"]:
+            m = str(p_.get("method") or "?")
+            t["pay"][m] = t["pay"].get(m, 0.0) + sign * float(p_.get("amount") or 0)
+    for oid, net in lines:
+        st, _, rest = (oid or "").partition(":")
+        term = rest.partition(":")[0]
+        if (st, term) in tills:
+            tills[(st, term)]["net_ex_vat"] += float(net or 0)
+    for t in tills.values():
+        nums = set()
+        for rec in t["records"]:
+            m = re.fullmatch(r"(\d+)(?:-(?:void|ret))?", rec["sale_id"], re.I)
+            if m:
+                nums.add(int(m.group(1)))
+        t["first"], t["last"] = (min(nums), max(nums)) if nums else (None, None)
+        t["gaps"] = [n for n in range(min(nums), max(nums)) if n not in nums] if nums else []
+        for k in ("gross", "vat", "net_ex_vat"):
+            t[k] = round(t[k], 2)
+        t["pay"] = {k: round(v, 2) for k, v in sorted(t["pay"].items())}
+    return list(tills.values())
+
+
+def day_page(day: str = "") -> str:
+    today = datetime.now(pos._tz(pos.DEFAULT_TZ)).strftime("%Y-%m-%d")
+    day = day if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day or "") else today
+    E = html.escape
+    VOIDED = " <span class='pill off'>Voided</span>"
+    cards = []
+    for t in day_check(day):
+        recs = "".join(
+            f"<tr><td>{_invoice_cell(r)}</td><td>{_orig_cell(r)}</td><td>{E(r['time'])}</td>"
+            f"<td>{E(r['status'])}{VOIDED if r['voided'] else ''}</td>"
+            f"<td>{E(r['payment'])}</td><td class='r'>{r['total']:,.2f}</td>"
+            f"<td class='r'>{len(r['warnings']) or ''}</td></tr>" for r in t["records"])
+        pay = "".join(f"<tr><td>{E(m)}</td><td class='r'>{v:,.2f}</td></tr>"
+                      for m, v in t["pay"].items())
+        gaps = (", ".join(str(n) for n in t["gaps"][:60]) +
+                (" …" if len(t["gaps"]) > 60 else "")) if t["gaps"] else "none"
+        voided = ", ".join(E(invoice_ref(r["sale_id"], r["status"])["invoice_id"])
+                           for r in t["voided"]) or "none"
+        cards.append(f"""
+<div class='card'><h2>{E(t['store_id'])} / {E(t['terminal_id'])}</h2>
+  <div class='stat'><b>{t['count']}</b><span>sales</span></div>
+  <div class='stat'><b>{t['returns']}</b><span>returns</span></div>
+  <div class='stat'><b>{t['gross']:,.2f}</b><span>total incl. VAT (compare with OSPOS)</span></div>
+  <div class='stat'><b>{t['vat']:,.2f}</b><span>of which VAT</span></div>
+  <div class='stat'><b>{t['net_ex_vat']:,.2f}</b><span>net ex VAT (dashboard figure)</span></div>
+  <p class='hint'>Invoices {t['first'] if t['first'] is not None else '-'} to
+  {t['last'] if t['last'] is not None else '-'}. Numbers with no record in the portal:
+  <b>{E(gaps)}</b>. Voided (not counted): <b>{voided}</b>.</p>
+  <div class='grid2'>
+   <div><h3 class='h3'>By payment</h3><div class='scroll'><table>{pay or "<tr><td>-</td></tr>"}
+   </table></div></div>
+   <div></div>
+  </div>
+  <h3 class='h3'>Records</h3>
+  <div class='scroll'><table><tr><th>Invoice ID</th><th>Original invoice</th><th>Time</th>
+  <th>Status</th><th>Payment</th><th class='r'>Total (LKR)</th><th class='r'>Warnings</th></tr>
+  {recs}</table></div>
+</div>""")
+    body = f"""<div class='wrap'>
+{topnav('/tills', 'Till status')}
+<p class='lead'><a href='/tills'>&larr; Back to Tills</a></p>
+<h1>Day check</h1>
+<p class='lead'>One business day per till, VAT inclusive like the OSPOS sales list. Voided
+records are listed but not counted. Gaps are invoice numbers the portal never received
+(deleted or suspended on the till, or not sent yet).</p>
+<form method='get' action='/tills/day' class='findform'>
+  <input type='date' name='date' value='{day}' max='{today}' aria-label='Business date'>
+  <button class='btn primary' type='submit'>Show</button>
+</form>
+<style>.grid2{{display:grid;grid-template-columns:1fr 1fr;gap:18px}}
+@media(max-width:860px){{.grid2{{grid-template-columns:1fr}}}}
+.stat{{display:inline-block;margin:0 22px 10px 0}}
+.stat b{{display:block;font-family:"Bricolage Grotesque",system-ui,sans-serif;font-size:22px}}
+.stat span{{font-size:12px;color:var(--muted)}}
+.h3{{font-size:15px;margin:14px 0 4px}}</style>
+{''.join(cards) or f"<div class='card'><p>No till records for {day}.</p></div>"}
+</div>"""
+    return _page(TAB_TITLE, body)
 
 
 def _recent_pos_sales(limit: int = 50) -> list:

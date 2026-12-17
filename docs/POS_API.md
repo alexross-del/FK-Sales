@@ -82,7 +82,7 @@ Content-Type: application/json
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `method` | string | yes | `Cash`, `Card`, `LankaQR` or `Gift Card` (vouchers). Other values are accepted with a warning. |
+| `method` | string | yes | `Cash`, `Credit Card`, `Debit Card`, `Card` (type unknown), `LankaQR` or `Gift Card` (vouchers). Matched case-insensitively and stored in this spelling. Other values are accepted with a warning. |
 | `amount` | number >= 0 | yes | Net of change given, so payments add up to `total`. For a Return, this is the refund. |
 
 **Signs.** All amounts are positive. The `status` field decides the direction: the portal
