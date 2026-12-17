@@ -919,3 +919,79 @@ class InvoiceIdTest(unittest.TestCase):
         sp = portal.sale_page(self.pos.sale_uid("FK-CMB-01", "T1", "1302-void"))
         self.assertIn("Invoice 1302", sp)
         self.assertIn("Till record</th><td>1302-void", sp)
+
+
+class PosPurgeTest(unittest.TestCase):
+    def setUp(self):
+        _reset()
+        import pos
+        self.pos = pos
+        it = [{"sku": "FK-HM-WB-10", "name": "Wash Bar", "qty": 1, "unit_price": 1500.0,
+               "line_total": 1500.0}]
+
+        def sale(sid, day, **kw):
+            return dict({"sale_id": sid, "status": "Sale", "business_date": day,
+                         "sale_time": f"{day}T11:00:00+05:30", "tax_total": 228.81,
+                         "total": 1500.0, "items": it,
+                         "payments": [{"method": "Cash", "amount": 1500.0}]}, **kw)
+        for term in ("T1", "T2"):
+            key = "Bearer " + pos.create_key("FK-CMB-01", term)
+            pos.ingest_sales(key, {"store_id": "FK-CMB-01", "terminal_id": term,
+                                   "sent_at": "2026-12-17T10:00:00+05:30",
+                                   "sales": [sale("100", "2026-12-15"),
+                                             sale("101", "2026-12-16"),
+                                             sale("101-ret", "2026-12-16", status="Return",
+                                                  original_sale_id="101"),
+                                             sale("200", "2026-12-17")]})
+            setattr(self, "key_" + term, key)
+        con = db.connect(); cur = con.cursor()
+        for uid, at in (("h1", "2026-12-16T18:29:59Z"), ("h2", "2026-12-16T18:30:00Z")):
+            cur.execute(f"INSERT INTO {db.T('pos_health')} (health_uid, store_id, terminal_id, "
+                        f"sent_at, received_at, payload) VALUES ({db.PH},{db.PH},{db.PH},{db.PH},"
+                        f"{db.PH},{db.PH})", [uid, "FK-CMB-01", "T1", at, at, "{}"])
+        con.commit(); con.close()
+        salesdb.ingest([line("woocommerce", "W1", "FK-X", 999.0, day="2026-12-10")],
+                       source="t", require_seeded=False)
+
+    def ids(self, term):
+        con = db.connect(); cur = con.cursor()
+        cur.execute(f"SELECT sale_id FROM {db.T('pos_sales')} WHERE terminal_id={db.PH}", [term])
+        out = sorted(r[0] for r in cur.fetchall()); con.close(); return out
+
+    def test_cutoff_is_colombo_midnight(self):
+        import pos_purge
+        self.assertEqual(pos_purge.cutoff_utc("2026-12-17"), "2026-12-16T18:30:00Z")
+
+    def test_preview_changes_nothing_then_delete_only_t1_before_cutoff(self):
+        import pos_purge
+        p = pos_purge.plan("FK-CMB-01", "T1", "2026-12-17")
+        self.assertEqual(sorted(s["sale_id"] for s in p["sales"]), ["100", "101", "101-ret"])
+        self.assertEqual((p["lines"], p["health"]), (3, 1))
+        self.assertEqual(self.ids("T1"), ["100", "101", "101-ret", "200"])   # preview only
+        r = pos_purge.purge("FK-CMB-01", "T1", "2026-12-17")
+        self.assertEqual((r["sales"], r["lines"], r["health"]), (3, 3, 1))
+        self.assertEqual(self.ids("T1"), ["200"])
+        self.assertEqual(self.ids("T2"), ["100", "101", "101-ret", "200"])   # other till kept
+        retail = [r for r in db.fetch_sales(channel="retail")]
+        self.assertEqual(sorted((r["order_id"], r["order_date"]) for r in retail
+                                if r["order_id"].startswith("FK-CMB-01:T1:")),
+                         [("FK-CMB-01:T1:200", "2026-12-17")])
+        self.assertEqual(len([r for r in retail if r["order_id"].startswith("FK-CMB-01:T2:")]), 4)
+        self.assertEqual(total("woocommerce"), 999.0)                         # other channels kept
+        con = db.connect(); cur = con.cursor()
+        cur.execute(f"SELECT health_uid FROM {db.T('pos_health')}")
+        self.assertEqual([r[0] for r in cur.fetchall()], ["h2"]); con.close()
+        # the till still works afterwards (key kept)
+        st = self.pos.whoami(self.key_T1)
+        self.assertEqual(st["terminal_id"], "T1")
+
+    def test_cli_preview_and_yes(self):
+        import io, contextlib, pos_purge
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            pos_purge.main(["FK-CMB-01", "T1", "--before", "2026-12-17"])
+        self.assertIn("Preview only", out.getvalue())
+        self.assertEqual(len(self.ids("T1")), 4)
+        with contextlib.redirect_stdout(io.StringIO()):
+            pos_purge.main(["FK-CMB-01", "T1", "--before", "2026-12-17", "--yes"])
+        self.assertEqual(self.ids("T1"), ["200"])
