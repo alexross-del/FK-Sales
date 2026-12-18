@@ -160,6 +160,10 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 :root[data-theme="dark"] .off{background:#3A1F22;color:#F2A69C}
 .findform{display:flex;gap:8px;margin:10px 0 4px;max-width:460px}
 .findform input{flex:1;padding:9px 11px}
+.voidtoggle{margin:6px 0 2px}
+.voidtoggle label{display:inline-flex;align-items:center;gap:8px;margin:0;font-weight:500;
+  font-size:13.5px;cursor:pointer}
+.voidtoggle input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
 .topnav{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .topnav .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .topnav form{margin:0}
@@ -291,7 +295,12 @@ def _orig_cell(s: dict) -> str:
     return num
 
 
-def tills_page(q: str = "") -> str:
+def _is_void_noise(s: dict) -> bool:
+    """A voided sale, or the Void record that cancelled it."""
+    return bool(s.get("voided")) or s.get("status") == "Void"
+
+
+def tills_page(q: str = "", show_voided: bool = False) -> str:
     now = datetime.now(timezone.utc)
     rows = []
     for t in pos.terminal_status(now):
@@ -322,7 +331,17 @@ def tills_page(q: str = "") -> str:
             f"<td>{'<br>'.join(details) or '-'}</td></tr>")
     q = (q or "").strip()[:80]
     base = invoice_query(q) if q else None
-    sales = search_pos_sales(q) if q else _recent_pos_sales()
+    hidden = 0
+    if q:
+        sales = search_pos_sales(q)
+        if not show_voided:
+            hidden = sum(1 for x in sales if _is_void_noise(x))
+            sales = [x for x in sales if not _is_void_noise(x)]
+    elif show_voided:
+        sales = _recent_pos_sales()
+    else:      # the 50 latest that are not voided, so the list stays full
+        sales = _pos_rows("WHERE voided = 0 AND status <> 'Void'", limit=50)
+        hidden = sum(1 for x in _recent_pos_sales() if _is_void_noise(x))
     srows = "".join(
         f"<tr><td>{_invoice_cell(s)}</td>"
         f"<td>{_orig_cell(s)}</td>"
@@ -337,10 +356,14 @@ def tills_page(q: str = "") -> str:
     elif q:
         found = (f"<p class='hint'>{len(sales)} record(s) for invoice <b>{html.escape(base)}</b>"
                  f" (the sale and any voids or returns against it). "
-                 f"<a href='/tills'>Show latest instead</a></p>")
+                 f"<a href='/tills{'?voided=1' if show_voided else ''}'>Show latest instead</a></p>")
     else:
         found = ("<p class='hint'>The 50 most recently received, newest first. Click an "
                  "invoice to see what was bought.</p>")
+    if hidden:
+        found += (f"<p class='hint'>{hidden} voided record(s) hidden"
+                  f"{' among the latest 50' if not q else ''}. Tick "
+                  f"<b>Show voided sales</b> to see them.</p>")
     title = "Find a sale" if q else "Latest POS transactions"
     local = now.astimezone(pos._tz(pos.DEFAULT_TZ)).strftime("%Y-%m-%d %H:%M")
     mins = REFRESH_SECONDS // 60
@@ -360,9 +383,16 @@ def tills_page(q: str = "") -> str:
 <div class='card' id='sales'>
   <h2>{title}</h2>
   <form method='get' action='/tills#sales' class='findform' role='search'>
+    {"<input type='hidden' name='voided' value='1'>" if show_voided else ""}
     <input name='q' value='{html.escape(q)}' placeholder='Invoice or receipt number, e.g. 1201'
       inputmode='search' autocomplete='off' aria-label='Invoice or receipt number'>
     <button class='btn primary' type='submit'>Find</button>
+  </form>
+  <form method='get' action='/tills#sales' class='voidtoggle'>
+    {f"<input type='hidden' name='q' value='{html.escape(q)}'>" if q else ""}
+    <label><input type='checkbox' name='voided' value='1' {'checked' if show_voided else ''}
+      onchange='this.form.submit()'> Show voided sales</label>
+    <noscript><button class='btn' type='submit'>Apply</button></noscript>
   </form>
   {found}
   <div class='scroll'><table><tr><th>Invoice ID</th><th>Original invoice</th>

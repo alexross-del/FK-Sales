@@ -226,7 +226,7 @@ def _portal(method, path, query, headers, read_body):
             if path == "/":
                 page = portal.dashboard_page()
             elif path == "/tills":
-                page = portal.tills_page(query.get("q", ""))
+                page = portal.tills_page(query.get("q", ""), query.get("voided") == "1")
             else:
                 import portal_ops
                 if path == "/website":

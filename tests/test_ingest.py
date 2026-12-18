@@ -909,10 +909,20 @@ class InvoiceIdTest(unittest.TestCase):
         import portal
         page = portal.tills_page()
         self.assertIn("<th>Invoice ID</th><th>Original invoice</th>", page)
+        self.assertNotIn("<span class='pill off'>Void</span>", page)  # hidden by default
+        self.assertNotIn("1302</a>", page)
+        self.assertIn("2 voided record(s) hidden among the latest 50", page)
+        self.assertIn("1301</a>", page)
+        page = portal.tills_page(show_voided=True)
         self.assertIn("<span class='pill off'>Void</span>", page)
+        self.assertIn("name='voided' value='1' checked", page)
         self.assertNotIn(">1302-void<", page)                         # base number shown
         found = portal.tills_page("POS 1302")
+        self.assertIn("0 record(s) for invoice <b>1302</b>", found)
+        self.assertIn("2 voided record(s) hidden", found)
+        found = portal.tills_page("POS 1302", show_voided=True)
         self.assertIn("2 record(s) for invoice <b>1302</b>", found)
+        self.assertIn("<input type='hidden' name='voided' value='1'>", found)
         self.assertNotIn("http-equiv='refresh'", found)               # no auto-refresh on search
         self.assertIn("not an invoice number", portal.tills_page("<script>"))
         self.assertNotIn("<script>'", portal.tills_page("<script>"))
