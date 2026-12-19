@@ -173,6 +173,39 @@ class PosTest(unittest.TestCase):
         self.assertEqual(r2["restored"], ["205"])
         self.assertTrue(r2["in_sync"])
 
+    def test_reconcile_nets_off_deleted_sale(self):
+        # 2026-12-18 case: a deleted sale arrives as the Sale plus "<n>-void" (total 0)
+        void = {"sale_id": "67-void", "status": "Void", "original_sale_id": "67",
+                "business_date": "2026-11-29", "sale_time": "2026-11-29T15:00:00+05:30",
+                "tax_total": 0, "total": 0}
+        self.send([sale("66", [item("A", 1, 21702.80)]), sale("67", [item("B", 1, 15725)]),
+                   void])
+        till = [{"sale_id": "66", "status": "Sale", "total": 21702.80},
+                {"sale_id": "67", "status": "Sale", "total": 15725},
+                {"sale_id": "67-void", "status": "Void", "total": 0}]   # no original given
+        r = pos.reconcile(self.auth, {"store_id": STORE, "terminal_id": TERM,
+                                      "business_date": "2026-11-29",
+                                      "sale_count": 3, "sales": till})
+        self.assertEqual((r["till_net_total"], r["portal_net_total"]), (21702.80, 21702.80))
+        self.assertEqual((r["missing"], r["mismatched"], r["voided"]), ([], [], []))
+        self.assertTrue(r["in_sync"])
+
+    def test_reconcile_void_without_suffix_uses_original(self):
+        void = {"sale_id": "70", "status": "Void", "original_sale_id": "69",
+                "business_date": "2026-11-29", "sale_time": "2026-11-29T15:00:00+05:30",
+                "tax_total": 0, "total": 0}
+        self.send([sale("68", [item("A", 1, 1000)]), sale("69", [item("B", 1, 500)]), void])
+        base = [{"sale_id": "68", "status": "Sale", "total": 1000},
+                {"sale_id": "69", "status": "Sale", "total": 500}]
+        for v in ({"sale_id": "70", "status": "Void", "total": 0, "original_sale_id": "69"},
+                  {"sale_id": "70", "status": "Void", "total": 0}):     # from the stored Void
+            till = base + [v]
+            r = pos.reconcile(self.auth, {"store_id": STORE, "terminal_id": TERM,
+                                          "business_date": "2026-11-29",
+                                          "sale_count": 3, "sales": till})
+            self.assertEqual(r["till_net_total"], 1000.0, v)
+            self.assertTrue(r["in_sync"], v)
+
     def test_reconcile_bulk_void_guard(self):
         self.send([sale(str(n), [item("A", 1, 1000)]) for n in range(300, 304)])
         r = pos.reconcile(self.auth, {"store_id": STORE, "terminal_id": TERM,

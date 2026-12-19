@@ -216,7 +216,9 @@ Send this nightly, once per till and business day. It can also be re-sent for ea
 ```
 
 - `sales` lists every record that still exists on the till for that `business_date`,
-  including Void records. `sale_count` must equal its length.
+  including Void records. `sale_count` must equal its length. A Void entry may carry
+  `original_sale_id`; if it does not, the original is taken from a `<n>-void` id, or from
+  the Void record the portal already holds.
 - **Missing.** A sale the till has but the portal doesn't appears in `missing`. The till
   should resend it through `/api/pos/sales`.
 - **Mismatched.** A sale whose status or total differs appears in `mismatched`. The till
@@ -238,7 +240,9 @@ Response:
 }
 ```
 
-Net totals are Sales minus Returns, excluding Voids and voided sales.
+Net totals are Sales minus Returns, excluding Voids and voided sales. On the till side, a
+Sale or Return that has a Void in the same list (a deleted sale) is left out too, so a day
+with a deleted sale still reports `in_sync: true`.
 
 ## 7. Stores and channels
 

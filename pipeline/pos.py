@@ -483,6 +483,9 @@ def ingest_sales(auth_header: str, body: dict, source: str = "api") -> dict:
             "accepted": accepted, "rejected": rejected, "warnings": warned}
 
 
+_VOID_ID = re.compile(r"^(.+)-void$", re.I)
+
+
 def reconcile(auth_header: str, body: dict) -> dict:
     if not isinstance(body, dict):
         raise ApiError(400, "body must be a JSON object")
@@ -505,19 +508,22 @@ def reconcile(auth_header: str, body: dict) -> dict:
         tot = t.get("total")
         if not st or isinstance(tot, bool) or not isinstance(tot, (int, float)):
             raise ApiError(400, f"sales[{n}] needs sale_id, status and total")
-        till_map[str(t["sale_id"])] = {"status": st, "total": float(tot)}
+        orig = t.get("original_sale_id")
+        till_map[str(t["sale_id"])] = {"status": st, "total": float(tot),
+                                       "original": "" if orig in (None, "") else str(orig)}
 
     con = db.connect()
     try:
         cur = con.cursor()
         ident = authenticate(cur, auth_header)
         _check_identity(ident, body)
-        cur.execute(f"SELECT sale_id, status, total, voided, void_reason FROM "
+        cur.execute(f"SELECT sale_id, status, total, voided, void_reason, original_sale_id FROM "
                     f"{db.T('pos_sales')} WHERE store_id={db.PH} AND terminal_id={db.PH} "
                     f"AND business_date={db.PH}",
                     [ident["store_id"], ident["terminal_id"], day])
         portal = {r[0]: {"status": r[1], "total": float(r[2] or 0),
-                         "voided": int(r[3] or 0), "reason": r[4] or ""}
+                         "voided": int(r[3] or 0), "reason": r[4] or "",
+                         "original": r[5] or ""}
                   for r in cur.fetchall()}
 
         missing = sorted(k for k in till_map if k not in portal)
@@ -563,7 +569,18 @@ def reconcile(auth_header: str, body: dict) -> dict:
                           for r in cur.fetchall()])
     finally:
         con.close()
-    till_net = net(list(till_map.values()))
+    # A Void on the till cancels its original sale (e.g. a deleted sale is sent as the Sale
+    # plus "<n>-void"), so the till's net leaves both out, as the portal's does. The
+    # original comes from the reconcile entry, else the "<n>-void" id, else the stored Void.
+    cancelled = set()
+    for k, t in till_map.items():
+        if t["status"] != "Void":
+            continue
+        m = _VOID_ID.match(k)
+        orig = t["original"] or (m.group(1) if m else "") or portal.get(k, {}).get("original", "")
+        if orig:
+            cancelled.add(orig)
+    till_net = net([t for k, t in till_map.items() if k not in cancelled])
     return {"ok": True, "business_date": day, "till_count": len(till_map),
             "portal_count": len(portal), "missing": missing,
             "mismatched": mismatched, "voided": voided, "restored": restore,
