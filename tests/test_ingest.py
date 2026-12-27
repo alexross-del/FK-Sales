@@ -908,7 +908,11 @@ class InvoiceIdTest(unittest.TestCase):
     def test_tills_page_columns_and_search(self):
         import portal
         page = portal.tills_page()
-        self.assertIn("<th>Invoice ID</th><th>Original invoice</th>", page)
+        self.assertIn("<th>Invoice ID</th>\n  <th>Business date</th><th>Time</th>", page)
+        self.assertNotIn("<th>Original invoice</th>", page)
+        self.assertIn("(<a href='/tills/sale?uid=FK-CMB-01%3AT1%3A1250'>1250</a>)", page)
+        self.assertIn("<td>Sat 2026-12-12</td><td>11:00:00</td>", page)
+        self.assertIn("Sat 2026-12-12 subtotal: 2 sales, 2 returns</td><td class='r'>0.00", page)
         self.assertNotIn("<span class='pill off'>Void</span>", page)  # hidden by default
         self.assertNotIn("1302</a>", page)
         self.assertIn("2 voided record(s) hidden among the latest 50", page)
@@ -1130,3 +1134,23 @@ class DayCheckTest(unittest.TestCase):
         import pos_http
         st, hdrs, _ = pos_http._portal("GET", "/tills/day", {}, {}, lambda n: b"")
         self.assertEqual(st, 303)
+
+
+class TillsSubtotalTest(unittest.TestCase):
+    def test_one_subtotal_per_day_excluding_voids(self):
+        import portal
+        from datetime import datetime, timezone
+        rows = [{"business_date": d, "terminal_id": "T1", "sale_id": i, "status": st,
+                 "voided": v, "total": t, "warnings": [], "received_at": None, "sale_uid": "",
+                 "payment": "Cash", "original_sale_id": "", "original_uid": "",
+                 "receipt_no": "", "sale_time": d + "T10:00:00+05:30"}
+                for d, i, st, v, t in (("2026-12-18", "70", "Sale", 0, 100.0),
+                                       ("2026-12-18", "71", "Sale", 1, 50.0),
+                                       ("2026-12-18", "71-void", "Void", 0, 0.0),
+                                       ("2026-12-17", "60", "Sale", 0, 200.0),
+                                       ("2026-12-17", "61", "Return", 0, 20.0))]
+        html_ = portal._sales_rows(rows, datetime.now(timezone.utc), partial_last=True)
+        self.assertEqual(html_.count("class='subtot'"), 2)
+        self.assertIn("Fri 2026-12-18 subtotal: 1 sale</td><td class='r'>100.00", html_)
+        self.assertIn("Thu 2026-12-17 subtotal: 1 sale, 1 return (partial: earlier records of "
+                      "this day are not listed)</td><td class='r'>180.00", html_)

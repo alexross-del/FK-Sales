@@ -161,6 +161,7 @@ td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
 .findform{display:flex;gap:8px;margin:10px 0 4px;max-width:460px}
 .findform input{flex:1;padding:9px 11px}
 .voidtoggle{margin:6px 0 2px}
+tr.subtot td{background:var(--surface-2);font-weight:700;border-bottom:2px solid var(--line)}
 .voidtoggle label{display:inline-flex;align-items:center;gap:8px;margin:0;font-weight:500;
   font-size:13.5px;cursor:pointer}
 .voidtoggle input{width:18px;height:18px;margin:0;accent-color:var(--accent)}
@@ -284,15 +285,56 @@ def _ago(ts: str | None, now: datetime) -> str:
     return t.strftime("%Y-%m-%d")
 
 
-def _orig_cell(s: dict) -> str:
-    ref = invoice_ref(s["sale_id"], s["status"], s.get("original_sale_id", ""))
-    if not ref["original"]:
-        return "-"
-    num = html.escape(ref["original"])
-    if s.get("original_uid"):
-        return (f"<a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['original_uid']))}'>"
-                f"{num}</a>")
-    return num
+def _weekday(day: str) -> str:
+    try:
+        return datetime.strptime(day, "%Y-%m-%d").strftime("%a ") + day
+    except ValueError:
+        return day
+
+
+def _local_time(sale_time: str) -> str:
+    """HH:MM:SS as the till recorded it (the till sends its local time with offset)."""
+    t = (sale_time or "")
+    return t[11:19] if len(t) >= 19 else ""
+
+
+def _sales_rows(sales: list, now, partial_last: bool = False) -> str:
+    """Table rows grouped by business day, each day followed by a subtotal row.
+    Subtotals count Sales minus Returns, leaving out voided sales and Void records."""
+    out, day, tot, n_sale, n_ret = [], None, 0.0, 0, 0
+
+    def close(last=False):
+        if day is None:
+            return
+        note = " (partial: earlier records of this day are not listed)" if last and partial_last else ""
+        bits = f"{n_sale} sale{'s' if n_sale != 1 else ''}"
+        if n_ret:
+            bits += f", {n_ret} return{'s' if n_ret != 1 else ''}"
+        out.append(f"<tr class='subtot'><td colspan='6'>{html.escape(_weekday(day))} subtotal: "
+                   f"{bits}{note}</td><td class='r'>{tot:,.2f}</td><td colspan='2'></td></tr>")
+
+    for x in sales:
+        if x["business_date"] != day:
+            close()
+            day, tot, n_sale, n_ret = x["business_date"], 0.0, 0, 0
+        if x["status"] in ("Sale", "Return") and not x["voided"]:
+            sign = -1 if x["status"] == "Return" else 1
+            tot += sign * x["total"]
+            if sign > 0:
+                n_sale += 1
+            else:
+                n_ret += 1
+        out.append(
+            f"<tr><td>{_invoice_cell(x)}</td>"
+            f"<td>{html.escape(_weekday(x['business_date']))}</td>"
+            f"<td>{html.escape(_local_time(x.get('sale_time', '')))}</td>"
+            f"<td>{html.escape(x['terminal_id'])}</td>"
+            f"<td>{html.escape(x['status'])}{' (voided)' if x['voided'] else ''}</td>"
+            f"<td>{html.escape(x['payment'])}</td>"
+            f"<td class='r'>{(-x['total'] if x['status'] == 'Return' else x['total']):,.2f}</td>"
+            f"<td class='r'>{len(x['warnings'])}</td><td>{_ago(x['received_at'], now)}</td></tr>")
+    close(last=True)
+    return "".join(out)
 
 
 def _is_void_noise(s: dict) -> bool:
@@ -342,14 +384,7 @@ def tills_page(q: str = "", show_voided: bool = False) -> str:
     else:      # the 50 latest that are not voided, so the list stays full
         sales = _pos_rows("WHERE voided = 0 AND status <> 'Void'", limit=50)
         hidden = sum(1 for x in _recent_pos_sales() if _is_void_noise(x))
-    srows = "".join(
-        f"<tr><td>{_invoice_cell(s)}</td>"
-        f"<td>{_orig_cell(s)}</td>"
-        f"<td>{html.escape(s['business_date'])}</td><td>{html.escape(s['terminal_id'])}</td>"
-        f"<td>{html.escape(s['status'])}{' (voided)' if s['voided'] else ''}</td>"
-        f"<td>{html.escape(s['payment'])}</td><td class='r'>{s['total']:,.2f}</td>"
-        f"<td class='r'>{len(s['warnings'])}</td><td>{_ago(s['received_at'], now)}</td></tr>"
-        for s in sales)
+    srows = _sales_rows(sales, now, partial_last=(not q and len(sales) >= 50))
     if q and not base:
         found = (f"<p class='err'>'{html.escape(q)}' is not an invoice number. Type the "
                  f"number from the receipt, for example 1201 or POS 1201.</p>")
@@ -358,7 +393,8 @@ def tills_page(q: str = "", show_voided: bool = False) -> str:
                  f" (the sale and any voids or returns against it). "
                  f"<a href='/tills{'?voided=1' if show_voided else ''}'>Show latest instead</a></p>")
     else:
-        found = ("<p class='hint'>The 50 most recently received, newest first. Click an "
+        found = ("<p class='hint'>The latest 50, by business day and time, newest first, with a "
+                 "subtotal after each day. Original invoices are shown in brackets. Click an "
                  "invoice to see what was bought.</p>")
     if hidden:
         found += (f"<p class='hint'>{hidden} voided record(s) hidden"
@@ -395,8 +431,8 @@ def tills_page(q: str = "", show_voided: bool = False) -> str:
     <noscript><button class='btn' type='submit'>Apply</button></noscript>
   </form>
   {found}
-  <div class='scroll'><table><tr><th>Invoice ID</th><th>Original invoice</th>
-  <th>Business date</th><th>Till</th><th>Status</th><th>Payment</th>
+  <div class='scroll'><table class='saletbl'><tr><th>Invoice ID</th>
+  <th>Business date</th><th>Time</th><th>Till</th><th>Status</th><th>Payment</th>
   <th class='r'>Total (LKR)</th><th class='r'>Warnings</th><th>Received</th></tr>
   {srows or f"<tr><td colspan='9'>{'No sale with that number.' if q else 'None yet.'}</td></tr>"}
   </table></div>
@@ -563,20 +599,29 @@ def _invoice_cell(s: dict, link: bool = True) -> str:
         num = f"<a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['sale_uid']))}'>{num}</a>"
     label = {"Void": "<span class='pill off'>Void</span>",
              "Return": "<span class='pill idle'>Return</span>"}.get(ref["kind"], "")
-    return f"<b>{num}</b> {label}".strip()
+    orig = ""
+    if ref["original"] and ref["original"] != ref["invoice_id"]:
+        o = html.escape(ref["original"])
+        if link and s.get("original_uid"):
+            o = (f"<a href='/tills/sale?uid={html.escape(urllib.parse.quote(s['original_uid']))}'>"
+                 f"{o}</a>")
+        orig = f" <span class='hint' title='Original invoice'>({o})</span>"
+    return f"<b>{num}</b>{orig} {label}".strip()
 
 
 _POS_LIST_COLS = ("business_date, terminal_id, sale_id, status, voided, total, warnings, "
-                  "received_at, sale_uid, payments, original_sale_id, original_uid, receipt_no")
+                  "received_at, sale_uid, payments, original_sale_id, original_uid, receipt_no, "
+                  "sale_time")
+_BY_DAY = "business_date DESC, sale_time DESC, received_at DESC"
 
 
-def _pos_rows(where: str = "", args=None, limit: int = 50) -> list:
+def _pos_rows(where: str = "", args=None, limit: int = 50, order: str = _BY_DAY) -> list:
     import json
     con = db.connect()
     try:
         cur = con.cursor()
         cur.execute(f"SELECT {_POS_LIST_COLS} FROM {db.T('pos_sales')} {where} "
-                    f"ORDER BY received_at DESC LIMIT {int(limit)}", list(args or []))
+                    f"ORDER BY {order} LIMIT {int(limit)}", list(args or []))
         out = []
         for r in cur.fetchall():
             out.append({"business_date": r[0] or "", "terminal_id": r[1] or "",
@@ -585,7 +630,7 @@ def _pos_rows(where: str = "", args=None, limit: int = 50) -> list:
                         "received_at": r[7], "sale_uid": r[8] or "",
                         "payment": _payment_label(json.loads(r[9] or "[]")),
                         "original_sale_id": r[10] or "", "original_uid": r[11] or "",
-                        "receipt_no": r[12] or ""})
+                        "receipt_no": r[12] or "", "sale_time": r[13] or ""})
         return out
     finally:
         con.close()
@@ -659,7 +704,7 @@ def day_page(day: str = "") -> str:
     cards = []
     for t in day_check(day):
         recs = "".join(
-            f"<tr><td>{_invoice_cell(r)}</td><td>{_orig_cell(r)}</td><td>{E(r['time'])}</td>"
+            f"<tr><td>{_invoice_cell(r)}</td><td>{E(r['time'])}</td>"
             f"<td>{E(r['status'])}{VOIDED if r['voided'] else ''}</td>"
             f"<td>{E(r['payment'])}</td><td class='r'>{r['total']:,.2f}</td>"
             f"<td class='r'>{len(r['warnings']) or ''}</td></tr>" for r in t["records"])
@@ -685,7 +730,7 @@ def day_page(day: str = "") -> str:
    <div></div>
   </div>
   <h3 class='h3'>Records</h3>
-  <div class='scroll'><table><tr><th>Invoice ID</th><th>Original invoice</th><th>Time</th>
+  <div class='scroll'><table><tr><th>Invoice ID</th><th>Time</th>
   <th>Status</th><th>Payment</th><th class='r'>Total (LKR)</th><th class='r'>Warnings</th></tr>
   {recs}</table></div>
 </div>""")
