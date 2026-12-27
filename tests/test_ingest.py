@@ -1154,3 +1154,14 @@ class TillsSubtotalTest(unittest.TestCase):
         self.assertIn("Fri 2026-12-18 subtotal: 1 sale</td><td class='r'>100.00", html_)
         self.assertIn("Thu 2026-12-17 subtotal: 1 sale, 1 return (partial: earlier records of "
                       "this day are not listed)</td><td class='r'>180.00", html_)
+
+
+class WhenTest(unittest.TestCase):
+    def test_colombo_clock_time(self):
+        import portal
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 18, 14, 0, tzinfo=timezone.utc)          # 19:30 Colombo
+        self.assertEqual(portal._when("2026-12-18T13:38:00Z", now),
+                         "19:08<br><span class='hint'>22 min ago</span>")
+        self.assertTrue(portal._when("2026-12-16T13:38:00Z", now).startswith("Wed 2026-12-16 19:08"))
+        self.assertEqual(portal._when(None, now), "never")

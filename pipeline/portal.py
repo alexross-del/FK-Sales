@@ -285,6 +285,17 @@ def _ago(ts: str | None, now: datetime) -> str:
     return t.strftime("%Y-%m-%d")
 
 
+def _when(ts: str | None, now: datetime) -> str:
+    """Colombo clock time plus how long ago, e.g. 'Fri 2026-12-18 19:08 (12 min ago)'."""
+    t = pos._parse_utc(ts)
+    if not t:
+        return "never"
+    local = t.astimezone(pos._tz(pos.DEFAULT_TZ))
+    today = now.astimezone(pos._tz(pos.DEFAULT_TZ)).date()
+    stamp = local.strftime("%H:%M") if local.date() == today else local.strftime("%a %Y-%m-%d %H:%M")
+    return f"{stamp}<br><span class='hint'>{_ago(ts, now)}</span>"
+
+
 def _weekday(day: str) -> str:
     try:
         return datetime.strptime(day, "%Y-%m-%d").strftime("%a ") + day
@@ -368,8 +379,8 @@ def tills_page(q: str = "", show_voided: bool = False) -> str:
             f"<tr><td><b>{html.escape(t['store_id'])}</b><br>"
             f"<span class='hint'>{html.escape(t['store_name'])}</span></td>"
             f"<td>{html.escape(t['terminal_id'])}</td><td>{state}</td>"
-            f"<td>{_ago(t['last_health_at'], now)}</td>"
-            f"<td>{_ago(t['last_sales_push_at'], now)}</td>"
+            f"<td>{_when(t['last_health_at'], now)}</td>"
+            f"<td>{_when(t['last_sales_push_at'], now)}</td>"
             f"<td>{'<br>'.join(details) or '-'}</td></tr>")
     q = (q or "").strip()[:80]
     base = invoice_query(q) if q else None
@@ -412,8 +423,8 @@ def tills_page(q: str = "", show_voided: bool = False) -> str:
   <p class='hint'>A till is flagged offline when it is inside trading hours and no heartbeat
   has arrived for {pos.OFFLINE_AFTER_MIN} minutes. <a href='/tills/day'>Day check</a> &middot;
   <a href='/tills/cleanup'>Remove test data</a></p>
-  <div class='scroll'><table><tr><th>Store</th><th>Till</th><th>Status</th><th>Last heartbeat</th>
-  <th>Last sales push</th><th>Health</th></tr>
+  <div class='scroll'><table><tr><th>Store</th><th>Till</th><th>Status</th>
+  <th>Last heartbeat (Colombo)</th><th>Last sales push (Colombo)</th><th>Health</th></tr>
   {''.join(rows) or "<tr><td colspan='6'>No tills registered yet.</td></tr>"}</table></div>
 </div>
 <div class='card' id='sales'>
