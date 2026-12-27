@@ -326,7 +326,7 @@ def website_page() -> str:
     body = f"""
 <h1>Website</h1>
 <p class='lead'>Where website orders come from, using WooCommerce's order attribution. Net
-sales in LKR, ex VAT, after payment fees. Google Analytics figures will be added here.</p>
+sales in LKR as charged (VAT included), after payment fees. Google Analytics figures will be added here.</p>
 <div id='flash'></div>
 <div class='card'>{stats}
   <p class='hint'>Sources are recorded automatically for every new order. {loaded} of

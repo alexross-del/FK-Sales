@@ -156,6 +156,7 @@ def _portal(method, path, query, headers, read_body):
     if path not in ("/login", "/logout") and portal.session_from(headers):
         try:
             db.ensure_schema()   # new tables appear without a manual migration
+            pos.ensure_lines_version()   # recalculates till figures after a formula change
         except Exception:
             traceback.print_exc()
     if path == "/login":

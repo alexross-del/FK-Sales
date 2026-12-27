@@ -675,7 +675,7 @@ def day_page(day: str = "") -> str:
   <div class='stat'><b>{t['returns']}</b><span>returns</span></div>
   <div class='stat'><b>{t['gross']:,.2f}</b><span>total incl. VAT (compare with OSPOS)</span></div>
   <div class='stat'><b>{t['vat']:,.2f}</b><span>of which VAT</span></div>
-  <div class='stat'><b>{t['net_ex_vat']:,.2f}</b><span>net ex VAT (dashboard figure)</span></div>
+  <div class='stat'><b>{t['net_ex_vat']:,.2f}</b><span>net in the sales figures (dashboard)</span></div>
   <p class='hint'>Invoices {t['first'] if t['first'] is not None else '-'} to
   {t['last'] if t['last'] is not None else '-'}. Numbers with no record in the portal:
   <b>{E(gaps)}</b>. Voided (not counted): <b>{voided}</b>.</p>

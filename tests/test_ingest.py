@@ -1120,7 +1120,7 @@ class DayCheckTest(unittest.TestCase):
         self.assertEqual([r["sale_id"] for r in t["voided"]], ["47"])
         self.assertEqual((t["first"], t["last"]), (44, 61))
         self.assertEqual(t["gaps"], [46, 48, 49, 50, 52, 53, 54, 55, 56, 57, 58, 59, 60])
-        self.assertAlmostEqual(t["net_ex_vat"], t["gross"] / 1.18, delta=0.05)
+        self.assertAlmostEqual(t["net_ex_vat"], t["gross"], delta=0.05)      # VAT kept in
         page = portal.day_page("2026-12-17")
         self.assertIn("30,241.60", page)
         self.assertIn("Voided (not counted): <b>47</b>", page)

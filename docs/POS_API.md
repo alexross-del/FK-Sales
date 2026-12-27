@@ -85,6 +85,11 @@ Content-Type: application/json
 | `method` | string | yes | `Cash`, `Credit Card`, `Debit Card`, `Card` (type unknown), `LankaQR` or `Gift Card` (vouchers). Matched case-insensitively and stored in this spelling. Other values are accepted with a warning. |
 | `amount` | number >= 0 | yes | Net of change given, so payments add up to `total`. For a Return, this is the refund. |
 
+**VAT in the sales figures.** The portal keeps VAT in till sales (gross = `line_total`,
+net = gross minus the sale's discount and promotion share), the same as the website and
+Daraz. `tax_total` is stored with the till record and shown on the day check, but is not
+taken off the figures. Uber Eats is the one channel reported excluding VAT.
+
 **Signs.** All amounts are positive. The `status` field decides the direction: the portal
 stores a Return as negative quantity and value, and a Void contributes nothing.
 

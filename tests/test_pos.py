@@ -87,7 +87,8 @@ class PosTest(unittest.TestCase):
         net = sum(l["net_amount"] for l in ls)
         tax = sum(l["tax"] for l in ls)
         self.assertAlmostEqual(net + tax, 2 * 2950 + 1500 - 500, delta=0.02)
-        self.assertAlmostEqual(net, (7400 - 500) / 1.18, delta=0.02)
+        self.assertAlmostEqual(net, 7400 - 500, delta=0.02)          # VAT kept in
+        self.assertEqual(tax, 0)
 
     def test_resend_replaces_not_duplicates(self):
         self.send([sale("102", [item("A", 1, 1000)])])
@@ -102,7 +103,7 @@ class PosTest(unittest.TestCase):
                         pays=[{"method": "Cash", "amount": 1000}])])
         self.assertLess(lines("104")[0]["net_amount"], 0)
         self.assertEqual(lines("104")[0]["quantity"], -1)
-        self.assertAlmostEqual(sum(l["net_amount"] for l in lines()), 1000 / 1.18, delta=0.02)
+        self.assertAlmostEqual(sum(l["net_amount"] for l in lines()), 1000, delta=0.02)
 
     def test_return_needs_original(self):
         r = self.send([sale("105", [item("A", 1, 1000)], status="Return")])
@@ -205,6 +206,24 @@ class PosTest(unittest.TestCase):
                                           "sale_count": 3, "sales": till})
             self.assertEqual(r["till_net_total"], 1000.0, v)
             self.assertTrue(r["in_sync"], v)
+
+    def test_old_figures_rebuilt_once_with_vat_kept_in(self):
+        self.send([sale("80", [item("A", 1, 1180)], disc=0)])
+        # make the stored rows look like the old (VAT taken off) calculation
+        con = db.connect(); cur = con.cursor()
+        cur.execute(f"UPDATE {db.T('sales_lines')} SET net_amount = 1000, gross_amount = 1000, "
+                    f"tax = 180 WHERE channel = 'retail'")
+        con.commit(); con.close()
+        import salesdb
+        salesdb.set_setting(pos.LINES_VERSION_KEY, 1)
+        pos._LINES_OK = False
+        pos.ensure_lines_version()
+        [l] = lines("80")
+        self.assertEqual((l["net_amount"], l["gross_amount"], l["tax"]), (1180.0, 1180.0, 0.0))
+        self.assertEqual(salesdb.get_setting(pos.LINES_VERSION_KEY), pos.LINES_VERSION)
+        pos._LINES_OK = False
+        pos.ensure_lines_version()                     # second run changes nothing
+        self.assertEqual(lines("80")[0]["net_amount"], 1180.0)
 
     def test_reconcile_bulk_void_guard(self):
         self.send([sale(str(n), [item("A", 1, 1000)]) for n in range(300, 304)])

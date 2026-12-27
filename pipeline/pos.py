@@ -315,6 +315,43 @@ def _payment_label(pays: list) -> str:
     return methods[0] if len(methods) == 1 else "Split: " + " + ".join(methods)
 
 
+# Bump when build_lines changes how figures are calculated: stored till sales are rebuilt
+# once, on the next portal request (ensure_lines_version). 2 = VAT kept in (2026-12).
+LINES_VERSION = 2
+LINES_VERSION_KEY = "pos_lines_version"
+_LINES_OK = False
+
+
+def rebuild_all_lines() -> int:
+    """Recalculate every till sale's rows in the sales figures from the stored till records."""
+    con = db.connect()
+    try:
+        cur = con.cursor()
+        cur.execute(f"SELECT sale_uid FROM {db.T('pos_sales')}")
+        uids = [r[0] for r in cur.fetchall()]
+        for uid in uids:
+            s = _load_sale(cur, uid)
+            if s:
+                _rebuild_lines(cur, s)
+        con.commit()
+        return len(uids)
+    finally:
+        con.close()
+
+
+def ensure_lines_version():
+    global _LINES_OK
+    if _LINES_OK:
+        return
+    import salesdb
+    if int(salesdb.get_setting(LINES_VERSION_KEY, 1) or 1) < LINES_VERSION:
+        n = rebuild_all_lines()
+        salesdb.set_setting(LINES_VERSION_KEY, LINES_VERSION)
+        salesdb.log_sync(CHANNEL, f"till figures recalculated (version {LINES_VERSION}, "
+                                  f"VAT kept in): {n} till records")
+    _LINES_OK = True
+
+
 def build_lines(sale: dict) -> list:
     """Canonical sales_lines rows for one stored Sale/Return."""
     if sale["status"] not in ("Sale", "Return") or int(sale.get("voided") or 0):
@@ -325,11 +362,11 @@ def build_lines(sale: dict) -> list:
     sale_disc = float(sale["discount_total"]) + float(sale["promotion_total"])
     rows = []
     for n, it in enumerate(items, 1):
+        # Figures keep VAT in, as the website and Daraz do (till prices include VAT).
         share = sale_disc * (it["line_total"] / subtotal) if subtotal else 0.0
-        gross = it["line_total"] / (1 + VAT_RATE)
-        disc = share / (1 + VAT_RATE)
-        paid = it["line_total"] - share
-        tax = paid - paid / (1 + VAT_RATE)
+        gross = it["line_total"]
+        disc = share
+        tax = 0.0
         rows.append({
             "line_uid": hashlib.sha1(f"{sale['sale_uid']}|{n}".encode()).hexdigest(),
             "channel": CHANNEL,

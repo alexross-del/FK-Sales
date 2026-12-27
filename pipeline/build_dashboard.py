@@ -336,7 +336,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}
     <div class="brandlogo" aria-label="forestkind">forestkind<span class="pd">.</span></div>
     <p class="eyebrow">Consolidated Sales</p>
     <h1>All channels, one view</h1>
-    <p class="lead">Period <span id="period" class="num"></span> · <span class="metric-word" id="basis">net</span> revenue, ex-tax (LKR)</p>
+    <p class="lead">Period <span id="period" class="num"></span> · <span class="metric-word" id="basis">net</span> revenue (LKR)</p>
     <div class="hdr-controls">
       <div class="seg" role="group" aria-label="Show gross or net">
         <button id="btn-net" aria-pressed="true">Net</button>
@@ -379,7 +379,7 @@ svg{display:block;width:100%;height:auto;overflow:visible}
     </section>
     <section class="card">
       <div class="cardhead">
-        <div><h3>Top products<span class="fchip" id="prod-focus" style="display:none"></span></h3><p class="hint" id="prod-hint">By net revenue, ex-tax. <b>Click a product</b> to see which outlets sold it.</p></div>
+        <div><h3>Top products<span class="fchip" id="prod-focus" style="display:none"></span></h3><p class="hint" id="prod-hint">By net revenue. <b>Click a product</b> to see which outlets sold it.</p></div>
         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <div class="seg" role="group" aria-label="Rank products by">
             <button id="pb-rev" aria-pressed="true">Revenue</button>
@@ -540,7 +540,7 @@ function paintKPIs(){
   const kpis=[
     {label:'Net revenue',value:LKR(t.net),sub:t.lines+' order lines',accent:true},
     {label:'Units sold',value:Math.round(t.units).toLocaleString('en-US'),sub:'across all channels'},
-    {label:'Gross (ex-tax)',value:LKR(t.gross),sub:'before fees & discounts'},
+    {label:'Gross',value:LKR(t.gross),sub:'before fees & discounts'},
     {label:'Platform fees',value:LKR(t.fees),sub:t.fees>0?'marketplace commission':'no marketplace fees'},
   ];
   document.getElementById('kpis').innerHTML=kpis.map(k=>
@@ -664,7 +664,7 @@ function render(){
   document.getElementById('prod-hint').innerHTML = focusStore
     ? `What sells at <b>${focusStore}</b> — by ${byUnits?'units':metric+' revenue'}. Click a product to flip to its outlets.`
     : (byUnits ? 'By units sold — all products. <b>Click a product</b> to see which outlets sold it.'
-               : `By ${metric} revenue, ex-tax — all products. <b>Click a product</b> to see which outlets sold it.`);
+               : `By ${metric} revenue — all products. <b>Click a product</b> to see which outlets sold it.`);
   bars(document.getElementById('products'), shownProds, p=>p.name||p.sku, pval, byUnits?UNITS:LKR,
        null, p=>toggleProduct(p.sku), p=>p.sku===focusProduct);
   const pBtn=document.getElementById('prodtoggle');
